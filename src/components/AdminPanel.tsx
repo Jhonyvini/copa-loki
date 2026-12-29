@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Session } from '@supabase/supabase-js';
-import { Copy, KeyRound, LogOut, Shield, Trophy } from 'lucide-react';
+import { Copy, KeyRound, LogOut, Shield, Trash2, Trophy } from 'lucide-react';
 import { callFn, supabase } from '../lib/supabase';
 import { BracketView } from './BracketView';
 
@@ -17,6 +17,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onTournamentChanged }) =
   const [tEdition, setTEdition] = useState('');
   const [playersText, setPlayersText] = useState('');
   const [activeT, setActiveT] = useState<any>(null);
+  const [allTournaments, setAllTournaments] = useState<any[]>([]);
   const [matches, setMatches] = useState<any[]>([]);
   const [entries, setEntries] = useState<any[]>([]);
   const [allPlayersStats, setAllPlayersStats] = useState<any[]>([]);
@@ -33,8 +34,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onTournamentChanged }) =
 
   const load = useCallback(async () => {
     if (!session) return;
-    const { data: ts } = await supabase.from('tournaments').select('*').eq('is_active', true).limit(1);
-    const cur = ts?.[0] || null;
+    const { data: allTs } = await supabase.from('tournaments').select('*').order('created_at', { ascending: false });
+    setAllTournaments(allTs || []);
+    const cur = (allTs || []).find((t) => t.is_active) || null;
     setActiveT(cur);
     if (cur) {
       const [{ data: ms }, { data: es }] = await Promise.all([
@@ -43,10 +45,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onTournamentChanged }) =
       ]);
       setMatches(ms || []);
       setEntries(es || []);
+    } else {
+      setMatches([]);
+      setEntries([]);
     }
-    // Histórico geral de jogadores
-    const { data: arch } = await supabase.from('tournaments').select('id, champion_name').eq('status', 'archived');
-    const archIds = (arch || []).map((a) => a.id);
+
+    const arch = (allTs || []).filter((t) => t.status === 'archived');
+    const archIds = arch.map((a) => a.id);
     if (archIds.length) {
       const { data: oldMs } = await supabase.from('public_bracket_matches').select('*').in('tournament_id', archIds);
       const map: Record<string, { name: string; w: number; l: number; titles: number }> = {};
@@ -61,8 +66,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onTournamentChanged }) =
         if (!a || !b) continue;
         if (m.winner_slot === 'A') { a.w++; b.l++; } else { b.w++; a.l++; }
       }
-      for (const a of arch || []) if (a.champion_name && map[a.champion_name]) map[a.champion_name].titles++;
+      for (const a of arch) if (a.champion_name && map[a.champion_name]) map[a.champion_name].titles++;
       setAllPlayersStats(Object.values(map).sort((x, y) => y.titles - x.titles || y.w - x.w));
+    } else {
+      setAllPlayersStats([]);
     }
   }, [session]);
 
@@ -124,6 +131,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onTournamentChanged }) =
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
 
+  const handleDeleteTournament = async (t: any) => {
+    if (!session) return;
+    const ok = window.confirm(`Apagar permanentemente "${t.name} — ${t.edition}"? Isso remove também os confrontos e o registro do Histórico.`);
+    if (!ok) return;
+    setErr(null); setMsg(null); setBusy(true);
+    try {
+      await callFn('admin-action', { action: 'delete_tournament', tournamentId: t.id }, { adminToken: session.access_token });
+      setMsg(`Torneio "${t.name} — ${t.edition}" apagado!`);
+      await load();
+      onTournamentChanged();
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  };
+
   const copyPin = (e: any) => {
     const text = `🏆 *${activeT?.name} — ${activeT?.edition}*\nOlá, *${e.display_name}*!\n🔗 ${window.location.origin}\n🔑 Seu PIN fixo para o campeonato inteiro: *${e.pin_plain_for_admin}*\n\nEntre com este PIN em todas as rodadas — o site abre sua sala automaticamente!`;
     navigator.clipboard.writeText(text);
@@ -172,7 +192,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onTournamentChanged }) =
       <div className="flex gap-1.5 overflow-x-auto pb-1">
         {[
           ['create', 'Novo Torneio'],
-          ['bracket', 'Chave / Trocas'],
+          ['bracket', 'Torneio / Trocas'],
           ['pins', `PINs (${entries.length})`],
           ['players', 'Histórico Geral'],
         ].map(([id, label]) => (
@@ -188,7 +208,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onTournamentChanged }) =
           <input value={tEdition} onChange={(e) => setTEdition(e.target.value)} placeholder="Edição (ex: 13ª Edição, Especial...)" className="w-full rounded-xl bg-obsidian-950 border border-obsidian-600 px-3.5 py-2.5 text-sm text-white" />
           <textarea rows={9} value={playersText} onChange={(e) => setPlayersText(e.target.value)} placeholder="Cole até 32 nomes (1 por linha). Use 'Nome 2' para 2ª inscrição da mesma pessoa!" className="w-full rounded-xl bg-obsidian-950 border border-obsidian-600 p-3 text-xs font-mono text-white" />
           <div className="flex flex-wrap gap-2">
-            <button disabled={busy} onClick={() => createBracket(true)} className="flex-1 py-3 rounded-xl bg-loki-600 text-obsidian-950 font-bold text-xs">Sortear Chave + Gerar PINs</button>
+            <button disabled={busy} onClick={() => createBracket(true)} className="flex-1 py-3 rounded-xl bg-loki-600 text-obsidian-950 font-bold text-xs">Sortear Torneio + Gerar PINs</button>
             <button disabled={busy} onClick={() => createBracket(false)} className="flex-1 py-3 rounded-xl bg-obsidian-800 border border-obsidian-600 text-xs font-bold">Manter Ordem Manual</button>
           </div>
           {activeT && (
@@ -221,22 +241,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onTournamentChanged }) =
       )}
 
       {tab === 'players' && (
-        <div className="rune-card rounded-2xl p-4 overflow-x-auto">
-          <table className="w-full text-xs text-left">
-            <thead className="text-zinc-400 border-b border-obsidian-700">
-              <tr><th className="py-2">Jogador</th><th className="py-2 text-center">Títulos 🏆</th><th className="py-2 text-center">V</th><th className="py-2 text-center">D</th></tr>
-            </thead>
-            <tbody className="divide-y divide-obsidian-800">
-              {allPlayersStats.map((s) => (
-                <tr key={s.name}>
-                  <td className="py-2.5 font-semibold text-white">{s.name}</td>
-                  <td className="py-2.5 text-center text-rune-gold font-bold">{s.titles}</td>
-                  <td className="py-2.5 text-center text-loki-400">{s.w}</td>
-                  <td className="py-2.5 text-center text-red-400">{s.l}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="space-y-4">
+          <div className="rune-card rounded-2xl p-4 space-y-2.5">
+            <h3 className="font-display text-sm font-bold text-white">Gerenciar / Apagar Torneios</h3>
+            {allTournaments.length === 0 ? (
+              <p className="text-xs text-zinc-400">Nenhum torneio cadastrado ainda.</p>
+            ) : (
+              <div className="space-y-2">
+                {allTournaments.map((t) => (
+                  <div key={t.id} className="rounded-xl bg-obsidian-950 border border-obsidian-700 px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-bold text-white truncate">{t.name} — {t.edition}</p>
+                      <p className="text-[11px] text-zinc-400">{t.is_active ? 'Ativo agora' : t.status === 'archived' ? 'Arquivado no Histórico' : 'Encerrado'}</p>
+                    </div>
+                    <button
+                      disabled={busy}
+                      onClick={() => handleDeleteTournament(t)}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-red-950/60 border border-red-500/40 text-red-200 font-semibold shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Apagar
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rune-card rounded-2xl p-4 overflow-x-auto">
+            <h3 className="font-display text-sm font-bold text-white mb-2">Estatísticas Gerais dos Jogadores</h3>
+            <table className="w-full text-xs text-left">
+              <thead className="text-zinc-400 border-b border-obsidian-700">
+                <tr><th className="py-2">Jogador</th><th className="py-2 text-center">Títulos 🏆</th><th className="py-2 text-center">V</th><th className="py-2 text-center">D</th></tr>
+              </thead>
+              <tbody className="divide-y divide-obsidian-800">
+                {allPlayersStats.map((s) => (
+                  <tr key={s.name}>
+                    <td className="py-2.5 font-semibold text-white">{s.name}</td>
+                    <td className="py-2.5 text-center text-rune-gold font-bold">{s.titles}</td>
+                    <td className="py-2.5 text-center text-loki-400">{s.w}</td>
+                    <td className="py-2.5 text-center text-red-400">{s.l}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>
