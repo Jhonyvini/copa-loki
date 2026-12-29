@@ -16,6 +16,8 @@ export const PlayerRoom: React.FC<PlayerRoomProps> = ({ token, onLogout }) => {
   const [err, setErr] = useState<string | null>(null);
   const [zoom, setZoom] = useState<{ url: string; label: string } | null>(null);
   const [banChoice, setBanChoice] = useState<number | null>(null);
+  const [roundPick, setRoundPick] = useState<'A' | 'B' | null>(null);
+  const [cubes, setCubes] = useState<number>(1);
 
   const load = useCallback(async () => {
     try {
@@ -71,11 +73,32 @@ export const PlayerRoom: React.FC<PlayerRoomProps> = ({ token, onLogout }) => {
     } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
   };
 
-  const recordRound = async (winnerSlot: 'A' | 'B') => {
+  const submitRound = async () => {
+    if (!roundPick) return;
     setErr(null); setBusy('round');
     try {
-      const r = await callFn('match-action', { action: 'submit_round_result', winnerSlot }, { playerToken: token });
-      setMsg(r.seriesComplete ? 'Série finalizada! Avanço atualizado no chaveamento.' : `Placar ${r.scoreA}x${r.scoreB} — Vencedor mantém, perdedor troca!`);
+      await callFn('match-action', { action: 'submit_round_result', winnerSlot: roundPick, cubes }, { playerToken: token });
+      setRoundPick(null);
+      setCubes(1);
+      setMsg('Resultado enviado! Aguardando o adversário confirmar para contabilizar.');
+      await load();
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
+  };
+
+  const confirmRound = async () => {
+    setErr(null); setBusy('confirm_round');
+    try {
+      const r = await callFn('match-action', { action: 'confirm_round_result' }, { playerToken: token });
+      setMsg(r.seriesComplete ? 'Série finalizada! Avanço atualizado no Torneio.' : `Confirmado! Placar ${r.scoreA}x${r.scoreB} — Vencedor mantém, perdedor troca!`);
+      await load();
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
+  };
+
+  const cancelRound = async () => {
+    setErr(null); setBusy('cancel_round');
+    try {
+      await callFn('match-action', { action: 'cancel_round_result' }, { playerToken: token });
+      setMsg('Registro cancelado. Vocês já podem enviar o resultado correto.');
       await load();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
   };
@@ -94,6 +117,7 @@ export const PlayerRoom: React.FC<PlayerRoomProps> = ({ token, onLogout }) => {
   const oppSlot: 'A' | 'B' = mySlot === 'A' ? 'B' : 'A';
   const myName = mySlot === 'A' ? match.player_a_name : match.player_b_name;
   const oppName = mySlot === 'A' ? match.player_b_name : match.player_a_name;
+  const nameOf = (slot: 'A' | 'B') => (slot === 'A' ? match.player_a_name : match.player_b_name);
   const myConf = Boolean(mySlot === 'A' ? match.player_a_decks_confirmed_at : match.player_b_decks_confirmed_at);
   const oppConf = Boolean(mySlot === 'A' ? match.player_b_decks_confirmed_at : match.player_a_decks_confirmed_at);
   const bothConf = myConf && oppConf;
@@ -105,6 +129,8 @@ export const PlayerRoom: React.FC<PlayerRoomProps> = ({ token, onLogout }) => {
   const uploadedCount = [1, 2, 3].filter((n) => (myDecks || []).some((d: any) => d.deck_number === n && d.has_image)).length;
   const myActive = mySlot === 'A' ? match.player_a_active_deck : match.player_b_active_deck;
   const oppActive = mySlot === 'A' ? match.player_b_active_deck : match.player_a_active_deck;
+  const pendingRound = (rounds || []).find((r: any) => r.status === 'pending');
+  const confirmedRounds = (rounds || []).filter((r: any) => r.status !== 'pending');
 
   return (
     <div className="space-y-4">
@@ -125,7 +151,6 @@ export const PlayerRoom: React.FC<PlayerRoomProps> = ({ token, onLogout }) => {
       {err && <div className="rounded-xl bg-red-950/50 border border-red-500/40 p-3 text-xs text-red-200">{err}</div>}
       {msg && <div className="rounded-xl bg-loki-500/10 border border-loki-500/40 p-3 text-xs text-loki-300 flex gap-2"><CheckCircle2 className="w-4 h-4 shrink-0" /><span>{msg}</span></div>}
 
-      {/* SEUS 3 DECKS */}
       <section className="rune-card rounded-2xl p-4 space-y-3">
         <h3 className="font-display text-base font-bold text-white">1. Seus 3 Decks</h3>
         <p className="text-xs text-zinc-400">Sem cartas repetidas • Arishem proibido</p>
@@ -163,7 +188,6 @@ export const PlayerRoom: React.FC<PlayerRoomProps> = ({ token, onLogout }) => {
         )}
       </section>
 
-      {/* DECKS DO ADVERSÁRIO + BANIMENTO SECRETO */}
       {!bothConf ? (
         <section className="rune-card rounded-2xl p-5 text-center text-xs text-zinc-400">
           <Lock className="w-6 h-6 mx-auto mb-2 text-zinc-500" />
@@ -202,7 +226,6 @@ export const PlayerRoom: React.FC<PlayerRoomProps> = ({ token, onLogout }) => {
         </section>
       )}
 
-      {/* ROTAÇÃO MD3 */}
       {revealed && (
         <section className="rune-card rounded-2xl p-4 space-y-3">
           <h3 className="font-display text-base font-bold text-white flex items-center gap-2">
@@ -221,20 +244,46 @@ export const PlayerRoom: React.FC<PlayerRoomProps> = ({ token, onLogout }) => {
                   <p className="font-display text-2xl font-bold text-white">DECK {oppActive}</p>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button disabled={Boolean(busy)} onClick={() => recordRound(mySlot)} className="py-3 rounded-xl bg-loki-600 text-obsidian-950 font-bold text-xs">Eu venci P{match.current_round_number}</button>
-                <button disabled={Boolean(busy)} onClick={() => recordRound(oppSlot)} className="py-3 rounded-xl bg-obsidian-800 border border-obsidian-600 text-zinc-200 font-bold text-xs">{oppName} venceu</button>
-              </div>
+
+              {pendingRound ? (
+                <div className="rounded-xl bg-amber-950/35 border border-amber-500/50 p-4 space-y-3">
+                  <p className="text-xs text-amber-200 font-semibold">
+                    {nameOf(pendingRound.recorded_by_slot)} registrou que <strong>{nameOf(pendingRound.winner_slot)}</strong> venceu a P{pendingRound.round_number} por <strong>{pendingRound.cubes} {pendingRound.cubes === 1 ? 'cubo' : 'cubos'}</strong>.
+                  </p>
+                  {pendingRound.recorded_by_slot === mySlot ? (
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <span className="flex-1 text-xs text-zinc-300 py-2">Aguardando {oppName} confirmar...</span>
+                      <button disabled={Boolean(busy)} onClick={cancelRound} className="px-4 py-2.5 rounded-xl border border-obsidian-600 text-xs font-semibold text-zinc-200">
+                        Cancelar / Corrigir
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button disabled={Boolean(busy)} onClick={confirmRound} className="py-3 rounded-xl bg-loki-600 text-obsidian-950 font-bold text-xs">
+                        Confirmar Resultado
+                      </button>
+                      <button disabled={Boolean(busy)} onClick={cancelRound} className="py-3 rounded-xl bg-red-950/50 border border-red-500/40 text-red-200 font-bold text-xs">
+                        Recusar / Corrigir
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <button disabled={Boolean(busy)} onClick={() => { setRoundPick(mySlot); setCubes(1); }} className="py-3 rounded-xl bg-loki-600 text-obsidian-950 font-bold text-xs">Eu venci P{match.current_round_number}</button>
+                  <button disabled={Boolean(busy)} onClick={() => { setRoundPick(oppSlot); setCubes(1); }} className="py-3 rounded-xl bg-obsidian-800 border border-obsidian-600 text-zinc-200 font-bold text-xs">{oppName} venceu</button>
+                </div>
+              )}
             </>
           ) : (
-            <p className="text-xs font-bold text-loki-400">Confronto encerrado! Confira a próxima fase no Chaveamento.</p>
+            <p className="text-xs font-bold text-loki-400">Confronto encerrado! Confira a próxima fase na aba Torneio.</p>
           )}
-          {(rounds || []).length > 0 && (
+          {confirmedRounds.length > 0 && (
             <div className="space-y-1 text-xs">
-              {rounds.map((r: any) => (
-                <div key={r.id} className="rounded-lg bg-obsidian-950 px-3 py-2 flex justify-between">
+              {confirmedRounds.map((r: any) => (
+                <div key={r.id} className="rounded-lg bg-obsidian-950 px-3 py-2 flex justify-between gap-2">
                   <span>P{r.round_number}: A (D{r.player_a_deck}) vs B (D{r.player_b_deck})</span>
-                  <span className="text-loki-400 font-semibold">Venceu {r.winner_slot}</span>
+                  <span className="text-loki-400 font-semibold whitespace-nowrap">Venceu {nameOf(r.winner_slot)} • {r.cubes || 1} {((r.cubes || 1) === 1) ? 'cubo' : 'cubos'}</span>
                 </div>
               ))}
             </div>
@@ -242,7 +291,35 @@ export const PlayerRoom: React.FC<PlayerRoomProps> = ({ token, onLogout }) => {
         </section>
       )}
 
-      {/* Modal Confirmação Ban */}
+      {roundPick && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+          <div className="rune-card rounded-2xl max-w-sm w-full p-5 space-y-4">
+            <h4 className="font-display text-lg font-bold text-white">Quantos cubos?</h4>
+            <p className="text-xs text-zinc-300">
+              <strong className="text-loki-400">{nameOf(roundPick)}</strong> venceu a P{match.current_round_number}. Escolha de <strong>1 a 10 cubos</strong>:
+            </p>
+            <div className="grid grid-cols-5 gap-2">
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => setCubes(num)}
+                  className={`py-3 rounded-xl font-bold text-sm border transition ${cubes === num ? 'bg-loki-500 text-obsidian-950 border-loki-400' : 'bg-obsidian-950 text-zinc-200 border-obsidian-700'}`}
+                >
+                  {num}
+                </button>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <button onClick={() => setRoundPick(null)} className="flex-1 py-2.5 rounded-xl border border-obsidian-600 text-xs">Voltar</button>
+              <button disabled={Boolean(busy)} onClick={submitRound} className="flex-1 py-2.5 rounded-xl bg-loki-600 text-obsidian-950 font-bold text-xs">
+                Enviar ({cubes} {cubes === 1 ? 'cubo' : 'cubos'})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {banChoice && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
           <div className="rune-card rounded-2xl max-w-sm w-full p-5 space-y-4">
@@ -256,7 +333,6 @@ export const PlayerRoom: React.FC<PlayerRoomProps> = ({ token, onLogout }) => {
         </div>
       )}
 
-      {/* Lightbox */}
       {zoom && (
         <div className="fixed inset-0 z-50 bg-black/90 flex flex-col items-center justify-center p-4" onClick={() => setZoom(null)}>
           <div className="w-full max-w-3xl flex justify-between mb-2">
