@@ -59,7 +59,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col pb-20 md:pb-8">
-      {/* Header compacto */}
       <header className="sticky top-0 z-30 bg-obsidian-950/90 backdrop-blur border-b border-obsidian-800">
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
           <button onClick={() => setTab('home')} className="flex items-center gap-2.5 text-left">
@@ -70,11 +69,10 @@ export default function App() {
             </div>
           </button>
 
-          {/* Navegação Desktop */}
           <nav className="hidden md:flex items-center gap-1.5">
             {([
               ['home', 'Início'],
-              ['bracket', 'Chaveamento'],
+              ['bracket', 'Torneio'],
               ['room', 'Minha Sala'],
               ['history', 'Histórico'],
               ['admin', 'Admin'],
@@ -137,12 +135,11 @@ export default function App() {
         {tab === 'admin' && <AdminPanel onTournamentChanged={loadPublic} />}
       </main>
 
-      {/* Navegação Inferior Fixa MOBILE (prioridade celular!) */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-obsidian-950/95 backdrop-blur border-t border-obsidian-800 safe-pb">
         <div className="grid grid-cols-5">
           {([
             ['home', 'Início', Home],
-            ['bracket', 'Chave', Swords],
+            ['bracket', 'Torneio', Swords],
             ['room', 'Sala', KeyRound],
             ['history', 'Histórico', Trophy],
             ['admin', 'Admin', Shield],
