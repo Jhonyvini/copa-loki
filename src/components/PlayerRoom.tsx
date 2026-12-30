@@ -57,6 +57,7 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
   const [winnerSlot, setWinnerSlot] = useState<'A' | 'B'>('A');
   const [cubes, setCubes] = useState(2);
   const [selectedBanDeck, setSelectedBanDeck] = useState<number | null>(null);
+  const [lightbox, setLightbox] = useState<{ url: string; title: string } | null>(null);
   const [proofFile, setProofFile] = useState<File | null>(null);
 
   // Chat
@@ -474,7 +475,7 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
                         {found?.has_image && <span className="text-loki-400">Enviado</span>}
                       </div>
                       {found?.signed_url && (
-                        <img src={found.signed_url} alt={`Deck ${num}`} className="mb-2 h-32 w-full rounded-lg object-cover" />
+                        <img src={found.signed_url} alt={`Deck ${num}`} onClick={() => setLightbox({ url: found.signed_url!, title: `Meu Deck ${num}` })} className="mb-2 h-32 w-full cursor-zoom-in rounded-lg object-cover transition hover:opacity-90" />
                       )}
                       <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-obsidian-800 py-2 text-xs font-semibold text-white hover:bg-obsidian-700">
                         <Upload className="h-3.5 w-3.5" /> {found?.has_image ? 'Trocar' : 'Enviar print'}
@@ -522,7 +523,7 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
                     {side.list.map((d) => (
                       <div key={d.id} className={`relative rounded-xl border p-1.5 ${side.banned === d.deck_number ? 'border-red-500 bg-red-950/40' : 'border-obsidian-600 bg-obsidian-950'}`}>
                         {d.signed_url ? (
-                          <img src={d.signed_url} alt={`Deck ${d.deck_number}`} className="h-28 w-full rounded-lg object-cover" />
+                          <img src={d.signed_url} alt={`Deck ${d.deck_number}`} onClick={() => setLightbox({ url: d.signed_url!, title: `${side.label} — Deck ${d.deck_number}` })} className="h-28 w-full cursor-zoom-in rounded-lg object-cover transition hover:opacity-90" />
                         ) : (
                           <div className="flex h-28 items-center justify-center text-[10px] text-zinc-500">Sem imagem</div>
                         )}
@@ -554,7 +555,7 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
                               : 'border-obsidian-600 bg-obsidian-950'
                         }`}
                       >
-                        {d.signed_url && <img src={d.signed_url} alt={`Deck ${d.deck_number}`} className="h-36 w-full rounded-lg object-cover" />}
+                        {d.signed_url && <img src={d.signed_url} alt={`Deck ${d.deck_number}`} onClick={() => setLightbox({ url: d.signed_url!, title: `Adversário — Deck ${d.deck_number}` })} className="h-36 w-full cursor-zoom-in rounded-lg object-cover transition hover:opacity-90" />}
                         <div className="mt-2 flex items-center justify-between">
                           <span className="text-xs font-bold text-white">Deck {d.deck_number}</span>
                           {isBanned && <span className="text-[10px] font-bold text-red-400">BANIDO POR VOCÊ</span>}
@@ -622,7 +623,8 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
                             <img
                               src={d.signed_url}
                               alt={`Meu Deck ${d.deck_number}`}
-                              className={`h-36 w-full rounded-lg object-cover ${bannedByOpp ? 'opacity-55 grayscale' : ''}`}
+                              onClick={() => setLightbox({ url: d.signed_url!, title: `Meu Deck ${d.deck_number}` })}
+                              className={`h-36 w-full cursor-zoom-in rounded-lg object-cover transition hover:opacity-90 ${bannedByOpp ? 'opacity-55 grayscale' : ''}`}
                             />
                           )}
                           <div className="mt-2 flex items-center justify-between gap-1">
@@ -674,9 +676,9 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
                 venceu com <span className="text-rune-gold">{pendingRound.cubes} cubo(s)</span>.
               </p>
               {pendingRound.proof_signed_url && (
-                <a href={pendingRound.proof_signed_url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-loki-400 underline">
+                <button type="button" onClick={() => setLightbox({ url: pendingRound.proof_signed_url!, title: `Print do Jogo ${pendingRound.round_number}` })} className="mt-2 inline-block text-loki-400 underline">
                   Ver print do resultado
-                </a>
+                </button>
               )}
               <div className="mt-3 flex flex-wrap gap-2">
                 {pendingRound.recorded_by_slot !== mySlot && (
@@ -770,9 +772,9 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
                   Jogo {r.round_number}: <strong className="text-loki-400">{r.winner_slot === 'A' ? match.player_a_name : match.player_b_name}</strong> ({r.cubes} cubos)
                 </span>
                 {r.proof_signed_url && (
-                  <a href={r.proof_signed_url} target="_blank" rel="noreferrer" className="text-loki-400 underline">
-                    Print
-                  </a>
+                  <button type="button" onClick={() => setLightbox({ url: r.proof_signed_url!, title: `Print do Jogo ${r.round_number}` })} className="text-loki-400 underline">
+                    Ver print
+                  </button>
                 )}
               </div>
             ))}
@@ -824,6 +826,36 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
           </button>
         </form>
       </section>
+
+      {/* VISUALIZADOR DE IMAGEM (LIGHTBOX) DENTRO DO SITE */}
+      {lightbox && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-3 backdrop-blur-sm sm:p-6"
+          onClick={() => setLightbox(null)}
+        >
+          <div
+            className="relative flex max-h-[92vh] w-full max-w-4xl flex-col items-center rounded-2xl border border-obsidian-600 bg-obsidian-950 p-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex w-full items-center justify-between gap-2 px-1">
+              <span className="truncate text-xs font-bold text-white sm:text-sm">{lightbox.title}</span>
+              <button
+                type="button"
+                onClick={() => setLightbox(null)}
+                className="rounded-lg bg-obsidian-800 p-1.5 text-zinc-200 hover:bg-obsidian-700"
+                aria-label="Fechar imagem"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <img
+              src={lightbox.url}
+              alt={lightbox.title}
+              className="max-h-[80vh] w-auto max-w-full rounded-xl object-contain"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

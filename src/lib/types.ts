@@ -4,6 +4,7 @@ export interface Profile {
   full_name?: string;
   avatar_path?: string | null;
   role: 'player' | 'admin';
+  legacy_titles?: number;
   created_at?: string;
 }
 

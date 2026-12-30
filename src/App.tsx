@@ -38,7 +38,7 @@ export default function App() {
     }
     const { data } = await supabase
       .from('profiles')
-      .select('user_id, nickname, full_name, avatar_path, role')
+      .select('user_id, nickname, full_name, avatar_path, role, legacy_titles')
       .eq('user_id', session.user.id)
       .maybeSingle();
     setCurrentUser((data as Profile) || null);
@@ -48,7 +48,7 @@ export default function App() {
     const [{ data: tData }, { data: mData }, { data: pData }] = await Promise.all([
       supabase.from('tournaments').select('*').order('created_at', { ascending: false }),
       supabase.from('public_matches').select('*').order('match_number', { ascending: true }),
-      supabase.from('public_profiles').select('user_id, nickname, avatar_path, role, created_at'),
+      supabase.from('public_profiles').select('user_id, nickname, avatar_path, role, legacy_titles, created_at'),
     ]);
 
     const tList = (tData || []) as Tournament[];

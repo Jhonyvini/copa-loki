@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Archive,
   Check,
+  Edit3,
   KeyRound,
   Play,
   PlusCircle,
@@ -58,6 +59,10 @@ export default function AdminPanel({
   const [players, setPlayers] = useState<Profile[]>([]);
   const [resetTarget, setResetTarget] = useState<Profile | null>(null);
   const [newPassword, setNewPassword] = useState('');
+  const [editTarget, setEditTarget] = useState<Profile | null>(null);
+  const [editNick, setEditNick] = useState('');
+  const [editFullName, setEditFullName] = useState('');
+  const [editLegacyTitles, setEditLegacyTitles] = useState(0);
 
   const loadRegs = useCallback(async () => {
     if (!activeTournament) { setRegs([]); return; }
@@ -174,6 +179,51 @@ export default function AdminPanel({
     try {
       await callFn('admin-action', { action: 'generate_playoffs', tournamentId: activeTournament.id });
       flash('Mata-mata dos Playoffs gerado!');
+      onRefresh();
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEditPlayer = (p: Profile) => {
+    setEditTarget(p);
+    setEditNick(p.nickname);
+    setEditFullName(p.full_name || '');
+    setEditLegacyTitles(Number(p.legacy_titles || 0));
+  };
+
+  const handleSavePlayer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    setBusy(true); setErr(''); setMsg('');
+    try {
+      await callFn('admin-action', {
+        action: 'update_player_admin',
+        userId: editTarget.user_id,
+        nickname: editNick,
+        fullName: editFullName,
+        legacyTitles: editLegacyTitles,
+      });
+      flash(`Dados de ${editNick} atualizados!`);
+      setEditTarget(null);
+      await loadPlayers();
+      onRefresh();
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeletePlayer = async (p: Profile) => {
+    if (!confirm(`Excluir definitivamente a conta de "${p.nickname}"? Esta ação não pode ser desfeita.`)) return;
+    setBusy(true); setErr(''); setMsg('');
+    try {
+      await callFn('admin-action', { action: 'delete_player_admin', userId: p.user_id });
+      flash(`Conta de ${p.nickname} excluída.`);
+      await loadPlayers();
       onRefresh();
     } catch (e2) {
       setErr((e2 as Error).message);
@@ -561,14 +611,36 @@ export default function AdminPanel({
                 <div>
                   <span className="font-bold text-white">{p.nickname}</span>
                   <span className="ml-2 text-rune-gold">{p.full_name}</span>
+                  {Number(p.legacy_titles || 0) > 0 && (
+                    <span className="ml-2 rounded bg-loki-500/20 px-1.5 py-0.5 text-[10px] font-bold text-loki-400">
+                      {p.legacy_titles} {Number(p.legacy_titles) === 1 ? 'título' : 'títulos'} ant.
+                    </span>
+                  )}
                   {p.role === 'admin' && <span className="ml-2 rounded bg-rune-gold/20 px-1.5 py-0.5 text-[10px] font-bold text-rune-gold">ADM</span>}
                 </div>
-                <button
-                  onClick={() => { setResetTarget(p); setNewPassword(''); }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-obsidian-800 px-3 py-1.5 font-semibold text-zinc-200 hover:bg-obsidian-700"
-                >
-                  <KeyRound className="h-3.5 w-3.5" /> Redefinir senha
-                </button>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    onClick={() => openEditPlayer(p)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-obsidian-800 px-2.5 py-1.5 font-semibold text-loki-400 hover:bg-obsidian-700"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" /> Editar
+                  </button>
+                  <button
+                    onClick={() => { setResetTarget(p); setNewPassword(''); }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-obsidian-800 px-2.5 py-1.5 font-semibold text-zinc-200 hover:bg-obsidian-700"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" /> Senha
+                  </button>
+                  {p.role !== 'admin' && (
+                    <button
+                      onClick={() => handleDeletePlayer(p)}
+                      disabled={busy}
+                      className="inline-flex items-center gap-1 rounded-lg bg-red-950/70 px-2.5 py-1.5 font-semibold text-red-200 hover:bg-red-900"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Excluir
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -609,6 +681,63 @@ export default function AdminPanel({
             </div>
           ))}
         </section>
+      )}
+
+      {/* MODAL EDITAR JOGADOR / TÍTULOS HISTÓRICOS */}
+      {editTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="rune-card relative w-full max-w-sm rounded-2xl p-6">
+            <button onClick={() => setEditTarget(null)} className="absolute right-4 top-4 text-zinc-400 hover:text-white">
+              <X className="h-5 w-5" />
+            </button>
+            <h3 className="font-display text-base font-bold text-white">Editar jogador</h3>
+            <form onSubmit={handleSavePlayer} className="mt-4 space-y-3">
+              <div>
+                <label className="mb-1 block text-xs text-zinc-300">Nickname no jogo</label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={24}
+                  value={editNick}
+                  onChange={(e) => setEditNick(e.target.value)}
+                  className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-zinc-300">Nome completo (só ADM vê)</label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={80}
+                  value={editFullName}
+                  onChange={(e) => setEditFullName(e.target.value)}
+                  className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-zinc-300">
+                  Títulos anteriores (histórico Copa Loki)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={editLegacyTitles}
+                  onChange={(e) => setEditLegacyTitles(Number(e.target.value))}
+                  className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white"
+                />
+                <p className="mt-1 text-[10px] text-zinc-400">
+                  Soma automaticamente com os títulos conquistados nos torneios do site.
+                </p>
+              </div>
+              <button type="submit" disabled={busy} className="w-full rounded-xl bg-loki-500 py-2.5 text-sm font-bold text-obsidian-950">
+                Salvar alterações
+              </button>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* MODAL REDEFINIR SENHA */}

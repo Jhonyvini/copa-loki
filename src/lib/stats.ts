@@ -131,6 +131,15 @@ export function computeOverallRanking(
     return stats[id];
   };
 
+  // Inclui títulos históricos (legados) da Copa Loki mesmo sem partidas registradas no sistema
+  for (const p of publicProfiles) {
+    const legacy = Math.max(0, Number(p.legacy_titles || 0));
+    if (legacy > 0) {
+      const row = ensure(p.user_id, p.nickname);
+      row.titles += legacy;
+    }
+  }
+
   for (const t of validTournaments) {
     if (t.status === 'archived' && t.champion_user_id) {
       const champ = ensure(t.champion_user_id, t.champion_nickname || 'Campeão');
