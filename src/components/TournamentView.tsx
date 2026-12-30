@@ -1,4 +1,5 @@
-import { Clock, Shield, Trophy } from 'lucide-react';
+import { useState } from 'react';
+import { Check, Clock, Copy, Shield, Trophy } from 'lucide-react';
 import { computeSwissStandingsClient } from '../lib/stats';
 import { formatCountdown } from '../lib/supabase';
 import { RichText } from './RichText';
@@ -24,12 +25,26 @@ function MatchCard({
   onOpenProfile: (userId: string, nickname: string) => void;
   onOpenRoom: (matchId: string) => void;
 }) {
+  const [copiedZap, setCopiedZap] = useState(false);
   const isAdmin = currentUser?.role === 'admin';
   const isParticipant =
     currentUser && (m.player_a_user_id === currentUser.user_id || m.player_b_user_id === currentUser.user_id);
-  const canOpen = Boolean((isAdmin || isParticipant) && !m.is_bye && m.player_a_user_id && m.player_b_user_id);
+  const readyMatch = Boolean(!m.is_bye && m.player_a_user_id && m.player_b_user_id);
+  const canOpen = Boolean((isAdmin || isParticipant) && readyMatch);
   const finished = ['finished', 'walkover', 'bye'].includes(m.status);
   const cd = !finished && m.deadline_at ? formatCountdown(m.deadline_at) : null;
+
+  const handleCopyZap = async () => {
+    const label = m.round_label ? ` (${m.round_label})` : '';
+    const msg = `*Mesa ${m.match_number}*${label}\n${m.player_a_name} x ${m.player_b_name}\nSala liberada em https://copaloki.com.br`;
+    try {
+      await navigator.clipboard.writeText(msg);
+      setCopiedZap(true);
+      setTimeout(() => setCopiedZap(false), 2000);
+    } catch {
+      window.prompt('Copie o aviso para o grupo do WhatsApp:', msg);
+    }
+  };
 
   return (
     <div className="w-60 shrink-0 rounded-xl border border-obsidian-600 bg-obsidian-950/95 p-3 shadow-lg">
@@ -83,6 +98,17 @@ function MatchCard({
         >
           {isAdmin && !isParticipant && <Shield className="h-3 w-3" />}
           {isAdmin && !isParticipant ? 'Acompanhar Sala' : 'Abrir Sala'}
+        </button>
+      )}
+
+      {isAdmin && readyMatch && !finished && (
+        <button
+          type="button"
+          onClick={handleCopyZap}
+          className="mt-1.5 flex w-full items-center justify-center gap-1 rounded-lg border border-loki-500/40 bg-loki-500/10 py-1.5 text-[11px] font-semibold text-loki-300 transition hover:bg-loki-500/20"
+        >
+          {copiedZap ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+          {copiedZap ? 'Aviso copiado!' : 'Avisar no Zap'}
         </button>
       )}
     </div>
@@ -219,7 +245,7 @@ export default function TournamentView({ tournament, matches, approvedPlayers = 
           <section className="rune-card rounded-2xl p-5">
             <h2 className="font-display text-lg font-bold text-white">Classificação — Modo Suíço</h2>
             <p className="mt-0.5 text-[11px] text-zinc-400">
-              Vitória 3 pts • Sem empate (Conquista) • Desempate: 1º Buchholz, 2º Saldo de Cubos, 3º Confronto Direto
+              Vitória 3 pts • Desempate: 1º Buchholz, 2º Saldo de Cubos, 3º Confronto Direto
             </p>
             <div className="mt-4 overflow-x-auto">
               <table className="w-full text-left text-xs">
