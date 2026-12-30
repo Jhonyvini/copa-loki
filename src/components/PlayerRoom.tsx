@@ -542,9 +542,9 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
                 <button
                   key={p.label}
                   type="button"
-                  onClick={() => { setAdminScoreA(p.a); setAdminScoreB(p.b); setAdminDraw(Boolean(p.draw)); }}
+                  onClick={() => { setAdminScoreA(p.a); setAdminScoreB(p.b); setAdminDraw(false); }}
                   className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
-                    adminScoreA === p.a && adminScoreB === p.b && adminDraw === Boolean(p.draw)
+                    adminScoreA === p.a && adminScoreB === p.b && !adminDraw
                       ? 'bg-rune-gold text-obsidian-950'
                       : 'border border-obsidian-600 bg-obsidian-950 text-zinc-300'
                   }`}
