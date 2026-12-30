@@ -24,6 +24,45 @@ serve(async (req) => {
     const { action } = body;
 
     if (action === 'register') {
+      // Proteção anti-bot 1: limite por IP (hash SHA-256) e limite global
+      const rawIp = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
+        || req.headers.get('cf-connecting-ip')
+        || 'unknown';
+      const ipHash = await sha256Hex(`copaloki-ip:${rawIp}`);
+
+      const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+
+      const [{ count: ipCount }, { count: globalCount }] = await Promise.all([
+        adminClient.from('register_attempts').select('id', { count: 'exact', head: true }).eq('ip_hash', ipHash).gte('attempted_at', oneHourAgo),
+        adminClient.from('register_attempts').select('id', { count: 'exact', head: true }).gte('attempted_at', tenMinAgo),
+      ]);
+
+      if ((ipCount || 0) >= 5) {
+        return jsonResponse({ error: 'Limite de cadastros atingido neste aparelho/rede. Aguarde 1 hora.' }, 429);
+      }
+      if ((globalCount || 0) >= 20) {
+        return jsonResponse({ error: 'Muitos cadastros neste momento. Tente novamente em alguns minutos.' }, 429);
+      }
+
+      // Proteção anti-bot 2: Cloudflare Turnstile opcional (ativa automaticamente se TURNSTILE_SECRET_KEY existir)
+      const turnstileSecret = Deno.env.get('TURNSTILE_SECRET_KEY');
+      if (turnstileSecret) {
+        const token = String(body.turnstileToken || '');
+        if (!token) return jsonResponse({ error: 'Confirme a verificação de segurança (não sou um robô).' }, 400);
+        const verifyRes = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ secret: turnstileSecret, response: token }),
+        });
+        const verifyJson = await verifyRes.json();
+        if (!verifyJson?.success) {
+          return jsonResponse({ error: 'Falha na verificação de segurança. Recarregue e tente novamente.' }, 400);
+        }
+      }
+
+      await adminClient.from('register_attempts').insert({ ip_hash: ipHash });
+
       const nickname = String(body.nickname || '').trim();
       const fullName = String(body.fullName || '').trim();
       const password = String(body.password || '');

@@ -63,6 +63,14 @@ export default function AdminPanel({
   const [editNick, setEditNick] = useState('');
   const [editFullName, setEditFullName] = useState('');
   const [editLegacyTitles, setEditLegacyTitles] = useState(0);
+  const [editTournament, setEditTournament] = useState<Tournament | null>(null);
+  const [etName, setEtName] = useState('');
+  const [etEdition, setEtEdition] = useState('');
+  const [etStartsAt, setEtStartsAt] = useState('');
+  const [etFee, setEtFee] = useState(0);
+  const [etMaxPlayers, setEtMaxPlayers] = useState(16);
+  const [etMaxEntries, setEtMaxEntries] = useState(1);
+  const [etDesc, setEtDesc] = useState('');
 
   const loadRegs = useCallback(async () => {
     if (!activeTournament) { setRegs([]); return; }
@@ -272,6 +280,43 @@ export default function AdminPanel({
     try {
       await callFn('admin-action', { action: 'cancel_tournament', tournamentId: id });
       flash('Torneio cancelado.');
+      onRefresh();
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEditTournament = (t: Tournament) => {
+    setEditTournament(t);
+    setEtName(t.name);
+    setEtEdition(t.edition || '');
+    setEtStartsAt(t.starts_at ? new Date(t.starts_at).toISOString().slice(0, 16) : '');
+    setEtFee(Number(t.entry_fee || 0));
+    setEtMaxPlayers(Number(t.max_players || 16));
+    setEtMaxEntries(Number(t.max_entries_per_player || 1));
+    setEtDesc(t.description || '');
+  };
+
+  const handleSaveTournament = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTournament) return;
+    setBusy(true); setErr(''); setMsg('');
+    try {
+      await callFn('admin-action', {
+        action: 'update_tournament',
+        tournamentId: editTournament.id,
+        name: etName,
+        edition: etEdition,
+        startsAt: etStartsAt || null,
+        entryFee: etFee,
+        maxPlayers: etMaxPlayers,
+        maxEntriesPerPlayer: editTournament.format === 'single_elim' ? etMaxEntries : 1,
+        description: etDesc,
+      });
+      flash('Torneio atualizado!');
+      setEditTournament(null);
       onRefresh();
     } catch (e2) {
       setErr((e2 as Error).message);
@@ -664,6 +709,9 @@ export default function AdminPanel({
                 </div>
               </div>
               <div className="flex flex-wrap gap-1.5">
+                <button onClick={() => openEditTournament(t)} disabled={busy} className="inline-flex items-center gap-1 rounded-lg bg-obsidian-800 px-3 py-1.5 font-semibold text-loki-400 hover:bg-obsidian-700">
+                  <Edit3 className="h-3.5 w-3.5" /> Editar
+                </button>
                 {t.is_active && (
                   <>
                     <button onClick={() => handleArchive(t.id)} disabled={busy} className="inline-flex items-center gap-1 rounded-lg bg-loki-500 px-3 py-1.5 font-bold text-obsidian-950">
@@ -681,6 +729,62 @@ export default function AdminPanel({
             </div>
           ))}
         </section>
+      )}
+
+      {/* MODAL EDITAR TORNEIO */}
+      {editTournament && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="rune-card relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl p-6">
+            <button onClick={() => setEditTournament(null)} className="absolute right-4 top-4 text-zinc-400 hover:text-white">
+              <X className="h-5 w-5" />
+            </button>
+            <h3 className="font-display text-base font-bold text-white">Editar Torneio</h3>
+            <form onSubmit={handleSaveTournament} className="mt-4 space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-300">Nome</label>
+                  <input value={etName} onChange={(e) => setEtName(e.target.value)} required className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-300">Edição</label>
+                  <input value={etEdition} onChange={(e) => setEtEdition(e.target.value)} className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white" />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-zinc-300">Data e hora</label>
+                <input type="datetime-local" value={etStartsAt} onChange={(e) => setEtStartsAt(e.target.value)} className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-300">Valor (R$)</label>
+                  <input type="number" min={0} step="0.01" value={etFee} onChange={(e) => setEtFee(Number(e.target.value))} className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-300">Limite vagas</label>
+                  <input type="number" min={2} max={64} value={etMaxPlayers} onChange={(e) => setEtMaxPlayers(Number(e.target.value))} className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white" />
+                </div>
+              </div>
+              {editTournament.format === 'single_elim' && (
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-300">Máx. inscrições por jogador</label>
+                  <select value={etMaxEntries} onChange={(e) => setEtMaxEntries(Number(e.target.value))} className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white">
+                    <option value={1}>1 vaga</option>
+                    <option value={2}>Até 2 vagas</option>
+                    <option value={3}>Até 3 vagas</option>
+                    <option value={4}>Até 4 vagas</option>
+                  </select>
+                </div>
+              )}
+              <div>
+                <label className="mb-1 block text-xs text-zinc-300">Descrição (regras, premiação e links)</label>
+                <textarea rows={3} value={etDesc} onChange={(e) => setEtDesc(e.target.value)} className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white" />
+              </div>
+              <button type="submit" disabled={busy} className="w-full rounded-xl bg-loki-500 py-2.5 text-sm font-bold text-obsidian-950">
+                Salvar alterações
+              </button>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* MODAL EDITAR JOGADOR / TÍTULOS HISTÓRICOS */}

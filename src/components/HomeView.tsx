@@ -11,6 +11,8 @@ interface Props {
   myRegistrations: TournamentRegistration[];
   approvedCount: number;
   pendingCount: number;
+  approvedPlayers: { user_id: string; nickname: string; entry_number: number }[];
+  onOpenRules: () => void;
   lastArchived: Tournament | null;
   ranking: OverallRankingRow[];
   currentUser: Profile | null;
@@ -28,6 +30,8 @@ export default function HomeView({
   myRegistrations,
   approvedCount,
   pendingCount,
+  approvedPlayers,
+  onOpenRules,
   lastArchived,
   ranking,
   currentUser,
@@ -270,8 +274,35 @@ export default function HomeView({
               >
                 Ver Torneio
               </button>
+              <button
+                onClick={onOpenRules}
+                className="rounded-xl border border-obsidian-600 bg-obsidian-950 px-4 py-3 text-sm font-semibold text-zinc-300 transition hover:border-loki-500/50 hover:text-white"
+              >
+                Regras
+              </button>
             </div>
           </section>
+
+          {activeTournament.phase === 'registration' && approvedPlayers.length > 0 && (
+            <section className="rune-card rounded-2xl p-5">
+              <div className="flex items-center justify-between">
+                <h2 className="flex items-center gap-2 font-display text-base font-bold text-white">
+                  <Users className="h-4 w-4 text-loki-400" /> Inscritos Confirmados ({approvedPlayers.length})
+                </h2>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {approvedPlayers.map((p, idx) => (
+                  <button
+                    key={`${p.user_id}-${p.entry_number}-${idx}`}
+                    onClick={() => onOpenProfile(p.user_id, p.nickname)}
+                    className="rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-1.5 text-xs font-semibold text-white transition hover:border-loki-500/60 hover:text-loki-400"
+                  >
+                    {p.nickname}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* PARTIDAS ATUAIS & CLASSIFICAÇÃO DURANTE O TORNEIO */}
           {activeTournament.phase !== 'registration' && (

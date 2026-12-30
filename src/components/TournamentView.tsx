@@ -7,6 +7,7 @@ import { MatchRow, Profile, Tournament } from '../lib/types';
 interface Props {
   tournament: Tournament | null;
   matches: MatchRow[];
+  approvedPlayers?: { user_id: string; nickname: string; entry_number: number }[];
   currentUser: Profile | null;
   onOpenProfile: (userId: string, nickname: string) => void;
   onOpenRoom: (matchId: string) => void;
@@ -97,6 +98,7 @@ function BracketSection({
 }: {
   title: string;
   matches: MatchRow[];
+  approvedPlayers?: { user_id: string; nickname: string; entry_number: number }[];
   currentUser: Profile | null;
   onOpenProfile: (userId: string, nickname: string) => void;
   onOpenRoom: (matchId: string) => void;
@@ -142,7 +144,7 @@ function BracketSection({
   );
 }
 
-export default function TournamentView({ tournament, matches, currentUser, onOpenProfile, onOpenRoom }: Props) {
+export default function TournamentView({ tournament, matches, approvedPlayers = [], currentUser, onOpenProfile, onOpenRoom }: Props) {
   if (!tournament) {
     return (
       <div className="rune-card rounded-2xl p-8 text-center">
@@ -187,8 +189,28 @@ export default function TournamentView({ tournament, matches, currentUser, onOpe
       </div>
 
       {tournament.phase === 'registration' && (
-        <div className="rune-card rounded-2xl p-6 text-center text-sm text-zinc-300">
-          As inscrições ainda estão abertas. O chaveamento/rodadas aparecerá aqui assim que o ADM iniciar o torneio.
+        <div className="rune-card space-y-4 rounded-2xl p-6">
+          <p className="text-center text-sm text-zinc-300">
+            As inscrições ainda estão abertas. O chaveamento/rodadas aparecerá aqui assim que o ADM iniciar o torneio.
+          </p>
+          {approvedPlayers.length > 0 && (
+            <div className="border-t border-obsidian-700 pt-4">
+              <h3 className="mb-2.5 text-center text-xs font-bold uppercase tracking-wider text-loki-400">
+                Confirmados ({approvedPlayers.length})
+              </h3>
+              <div className="flex flex-wrap justify-center gap-2">
+                {approvedPlayers.map((p, idx) => (
+                  <button
+                    key={`${p.user_id}-${p.entry_number}-${idx}`}
+                    onClick={() => onOpenProfile(p.user_id, p.nickname)}
+                    className="rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-1.5 text-xs font-semibold text-white hover:border-loki-500/60 hover:text-loki-400"
+                  >
+                    {p.nickname}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -157,10 +157,12 @@ serve(async (req) => {
     if (action === 'create_tournament') {
       const name = String(body.name || 'Copa Loki').trim();
       const edition = String(body.edition || '').trim();
+      const description = String(body.description || '').trim();
       const startsAt = body.startsAt ? new Date(body.startsAt).toISOString() : null;
       const entryFee = Math.max(0, Number(body.entryFee || 0));
       const maxPlayers = Math.min(64, Math.max(2, Number(body.maxPlayers || 32)));
       const format = body.format === 'swiss' ? 'swiss' : 'single_elim';
+      const maxEntriesPerPlayer = format === 'single_elim' ? Math.min(4, Math.max(1, Number(body.maxEntriesPerPlayer || 1))) : 1;
       const bestOf = Number(body.bestOf) === 1 ? 1 : 3;
       const deckCount = [1, 2, 3].includes(Number(body.deckCount)) ? Number(body.deckCount) : 3;
       const banEnabled = deckCount >= 2 ? Boolean(body.banEnabled) : false;
@@ -177,6 +179,8 @@ serve(async (req) => {
       const { data: t, error } = await supabase.from('tournaments').insert({
         name,
         edition,
+        description,
+        max_entries_per_player: maxEntriesPerPlayer,
         starts_at: startsAt,
         entry_fee: entryFee,
         max_players: maxPlayers,
@@ -201,9 +205,69 @@ serve(async (req) => {
     if (action === 'list_players_admin') {
       const { data: players } = await supabase
         .from('profiles')
-        .select('user_id, nickname, full_name, role, avatar_path, created_at')
+        .select('user_id, nickname, full_name, role, avatar_path, legacy_titles, created_at')
         .order('nickname');
       return jsonResponse({ ok: true, players: players || [] });
+    }
+
+    // 2b. EDITAR JOGADOR (nickname, nome real e títulos históricos)
+    if (action === 'update_player_admin') {
+      const userId = String(body.userId || '');
+      const nickname = String(body.nickname || '').trim();
+      const fullName = String(body.fullName || '').trim();
+      const legacyTitles = Math.max(0, Math.floor(Number(body.legacyTitles || 0)));
+
+      if (!userId) return jsonResponse({ error: 'Jogador inválido.' }, 400);
+      if (nickname.length < 2 || nickname.length > 24) {
+        return jsonResponse({ error: 'Nickname deve ter entre 2 e 24 caracteres.' }, 400);
+      }
+      if (fullName.length < 2 || fullName.length > 80) {
+        return jsonResponse({ error: 'Informe o nome completo.' }, 400);
+      }
+
+      const nickNorm = nickname.toLowerCase().replace(/\s+/g, ' ');
+      const { data: conflict } = await supabase
+        .from('profiles')
+        .select('user_id')
+        .eq('nickname_normalized', nickNorm)
+        .neq('user_id', userId)
+        .maybeSingle();
+      if (conflict) {
+        return jsonResponse({ error: 'Já existe outro jogador com este nickname.' }, 409);
+      }
+
+      const { error: uErr } = await supabase.from('profiles').update({
+        nickname,
+        nickname_normalized: nickNorm,
+        full_name: fullName,
+        legacy_titles: legacyTitles,
+        updated_at: new Date().toISOString(),
+      }).eq('user_id', userId);
+      if (uErr) return jsonResponse({ error: uErr.message }, 500);
+
+      // Atualiza nickname exibido em inscrições de torneios (mantendo sufixo "(2)" se houver)
+      const { data: regs } = await supabase
+        .from('tournament_registrations')
+        .select('id, entry_number')
+        .eq('user_id', userId);
+      for (const r of regs || []) {
+        const displayNick = Number(r.entry_number || 1) > 1 ? `${nickname} (${r.entry_number})` : nickname;
+        await supabase.from('tournament_registrations').update({ nickname: displayNick }).eq('id', r.id);
+      }
+      await supabase.from('tournaments').update({ champion_nickname: nickname }).eq('champion_user_id', userId);
+      return jsonResponse({ ok: true });
+    }
+
+    // 2c. EXCLUIR CONTA DE UM JOGADOR
+    if (action === 'delete_player_admin') {
+      const userId = String(body.userId || '');
+      if (!userId) return jsonResponse({ error: 'Jogador inválido.' }, 400);
+      if (userId === user.id) {
+        return jsonResponse({ error: 'Você não pode excluir a própria conta de ADM.' }, 400);
+      }
+      const { error: dErr } = await supabase.auth.admin.deleteUser(userId);
+      if (dErr) return jsonResponse({ error: dErr.message }, 500);
+      return jsonResponse({ ok: true });
     }
 
     // 3. REDEFINIR SENHA DE UM JOGADOR
@@ -322,8 +386,40 @@ serve(async (req) => {
         }).eq('id', tournamentId);
         return jsonResponse({ ok: true, swissRounds: roundsToPlay });
       } else {
-        const shuffled = shuffle(approved.map((r: any) => ({ user_id: r.user_id, nickname: r.nickname })));
-        const size = await createKnockoutBracket(supabase, tournamentId, shuffled, 'knockout', 1);
+        // Embaralha e distribui múltiplas inscrições do mesmo user_id em metades/grupos opostos
+        // para evitar confronto entre duas vagas do mesmo jogador nas primeiras rodadas.
+        const rawEntries = shuffle(approved.map((r: any) => ({ user_id: r.user_id, nickname: r.nickname })));
+        const byUser: Record<string, { user_id: string; nickname: string }[]> = {};
+        for (const item of rawEntries) {
+          if (!byUser[item.user_id]) byUser[item.user_id] = [];
+          byUser[item.user_id].push(item);
+        }
+        const groups = Object.values(byUser).sort((a, b) => b.length - a.length);
+        let bSize = 2;
+        while (bSize < rawEntries.length) bSize *= 2;
+        const placed: ({ user_id: string; nickname: string } | null)[] = new Array(bSize).fill(null);
+
+        // Ordem de espalhamento máximo (metades opostas, depois quartos, etc.)
+        const spreadOrder: number[] = [];
+        for (let i = 0; i < bSize; i++) {
+          let rev = 0, tmp = i;
+          for (let b = 1; b < bSize; b <<= 1) { rev = (rev << 1) | (tmp & 1); tmp >>= 1; }
+          spreadOrder.push(rev);
+        }
+        const freeIndices = [...spreadOrder];
+        for (const grp of groups) {
+          // Distribui as vagas deste jogador pelos índices mais distantes disponíveis
+          const step = Math.max(1, Math.floor(freeIndices.length / grp.length));
+          const usedPos: number[] = [];
+          for (let k = 0; k < grp.length; k++) {
+            const pickPos = Math.min(freeIndices.length - 1, (k * step) % freeIndices.length);
+            const idx = freeIndices.splice(pickPos, 1)[0];
+            placed[idx] = grp[k];
+            usedPos.push(idx);
+          }
+        }
+        const seeded = placed.filter(Boolean) as { user_id: string; nickname: string }[];
+        const size = await createKnockoutBracket(supabase, tournamentId, seeded, 'knockout', 1);
         await supabase.from('tournaments').update({
           phase: 'playoffs',
           status: 'in_progress',
@@ -544,6 +640,61 @@ serve(async (req) => {
       if (rPaths.length) await supabase.storage.from('payment-receipts').remove(rPaths);
       const { error } = await supabase.from('tournaments').delete().eq('id', tournamentId);
       if (error) return jsonResponse({ error: error.message }, 500);
+      return jsonResponse({ ok: true });
+    }
+
+    // 12. EDITAR TORNEIO JÁ CRIADO
+    if (action === 'update_tournament') {
+      const { tournamentId } = body;
+      if (!tournamentId) return jsonResponse({ error: 'Torneio não informado.' }, 400);
+      const { data: existing } = await supabase.from('tournaments').select('format').eq('id', tournamentId).single();
+      if (!existing) return jsonResponse({ error: 'Torneio não encontrado.' }, 404);
+
+      const updates: Record<string, any> = { updated_at: new Date().toISOString() };
+      if (typeof body.name === 'string' && body.name.trim()) updates.name = body.name.trim();
+      if (typeof body.edition === 'string') updates.edition = body.edition.trim();
+      if (typeof body.description === 'string') updates.description = body.description.trim();
+      if (body.startsAt !== undefined) updates.starts_at = body.startsAt ? new Date(body.startsAt).toISOString() : null;
+      if (body.entryFee !== undefined) updates.entry_fee = Math.max(0, Number(body.entryFee || 0));
+      if (body.maxPlayers !== undefined) updates.max_players = Math.min(64, Math.max(2, Number(body.maxPlayers || 32)));
+      if (existing.format === 'single_elim' && body.maxEntriesPerPlayer !== undefined) {
+        updates.max_entries_per_player = Math.min(4, Math.max(1, Number(body.maxEntriesPerPlayer || 1)));
+      }
+
+      const { data: t, error } = await supabase.from('tournaments').update(updates).eq('id', tournamentId).select('*').single();
+      if (error) return jsonResponse({ error: error.message }, 500);
+      return jsonResponse({ ok: true, tournament: t });
+    }
+
+    // 13. APLICAR W.O. EM 1 CLIQUE
+    if (action === 'award_walkover') {
+      const { matchId, winnerSlot } = body;
+      if (winnerSlot !== 'A' && winnerSlot !== 'B') return jsonResponse({ error: 'Vencedor inválido.' }, 400);
+      const { data: m } = await supabase.from('matches').select('*').eq('id', matchId).single();
+      if (!m) return jsonResponse({ error: 'Partida não encontrada.' }, 404);
+      const { data: t } = await supabase.from('tournaments').select('best_of').eq('id', m.tournament_id).single();
+      const targetWins = t?.best_of === 1 ? 1 : 2;
+
+      await supabase.from('matches').update({
+        status: 'walkover',
+        is_wo: true,
+        is_draw: false,
+        winner_slot: winnerSlot,
+        score_a: winnerSlot === 'A' ? targetWins : 0,
+        score_b: winnerSlot === 'B' ? targetWins : 0,
+        finalized_at: new Date().toISOString(),
+      }).eq('id', matchId);
+
+      if (m.stage !== 'swiss' && m.next_match_id) {
+        const wId = winnerSlot === 'A' ? m.player_a_user_id : m.player_b_user_id;
+        const wName = winnerSlot === 'A' ? m.player_a_name : m.player_b_name;
+        const { data: next } = await supabase.from('matches').update(
+          m.next_slot === 'A' ? { player_a_user_id: wId, player_a_name: wName } : { player_b_user_id: wId, player_b_name: wName }
+        ).eq('id', m.next_match_id).select('*').single();
+        if (next && next.player_a_user_id && next.player_b_user_id && next.status === 'pending_opponent') {
+          await supabase.from('matches').update({ status: 'waiting_decks', deadline_at: defaultDeadline() }).eq('id', next.id);
+        }
+      }
       return jsonResponse({ ok: true });
     }
 

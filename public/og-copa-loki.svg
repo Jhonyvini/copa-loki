@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="30%" r="60%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#050806" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="em" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#34D399"/><stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <linearGradient id="gd" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FDE68A"/><stop offset="100%" stop-color="#D4AF37"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="#050806"/>
+  <rect width="1200" height="630" fill="url(#glow)"/>
+  <g transform="translate(510, 110) scale(2.8)">
+    <path d="M32 6L54 16V34C54 46.5 44.2 55.2 32 59C19.8 55.2 10 46.5 10 34V16L32 6Z" fill="#09120D" stroke="url(#em)" stroke-width="2.5"/>
+    <path d="M22 28C16 24 14 16 18 11C21 15 23 19 27 22" stroke="url(#gd)" stroke-width="2.8" stroke-linecap="round"/>
+    <path d="M42 28C48 24 50 16 46 11C43 15 41 19 37 22" stroke="url(#gd)" stroke-width="2.8" stroke-linecap="round"/>
+    <path d="M32 19L41 33L32 47L23 33L32 19Z" fill="url(#em)" fill-opacity="0.22" stroke="url(#em)" stroke-width="2"/>
+    <path d="M32 25V41M27 33H37" stroke="url(#gd)" stroke-width="2.2" stroke-linecap="round"/>
+  </g>
+  <text x="600" y="385" text-anchor="middle" fill="#FFFFFF" font-family="Georgia, serif" font-size="76" font-weight="bold" letter-spacing="8">COPA LOKI</text>
+  <text x="600" y="445" text-anchor="middle" fill="#34D399" font-family="Arial, sans-serif" font-size="28" font-weight="bold" letter-spacing="6">TORNEIOS MARVEL SNAP</text>
+  <text x="600" y="510" text-anchor="middle" fill="#A1A1AA" font-family="Arial, sans-serif" font-size="22">copaloki.com.br</text>
+</svg>

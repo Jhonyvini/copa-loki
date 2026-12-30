@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Ban,
@@ -8,6 +8,8 @@ import {
   MessageSquare,
   Send,
   Shield,
+  Bell,
+  BellOff,
   Unlock,
   Upload,
   X,
@@ -60,6 +62,12 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
   const [cubes, setCubes] = useState(2);
   const [selectedBanDeck, setSelectedBanDeck] = useState<number | null>(null);
   const [lightbox, setLightbox] = useState<{ url: string; title: string } | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const soundRef = useRef(true);
+  useEffect(() => { soundRef.current = soundEnabled; }, [soundEnabled]);
+  const [alertBanner, setAlertBanner] = useState('');
+  const prevMsgCount = useRef<number | null>(null);
+  const prevPendingId = useRef<string | null>(null);
   const [proofFile, setProofFile] = useState<File | null>(null);
 
   // Chat
@@ -78,6 +86,39 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
         action: 'get_room_state',
         matchId,
       });
+      // Alerta leve se chegou mensagem nova ou resultado pendente enquanto a sala está aberta
+      const newMsgCount = (res.messages || []).length;
+      const newPending = (res.rounds || []).find((r) => r.status === 'pending') || null;
+      const playChime = () => {
+        if (!soundRef.current) return;
+        try {
+          const AC = (window as any).AudioContext || (window as any).webkitAudioContext;
+          if (!AC) return;
+          const ctx = new AC();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine'; osc.frequency.value = 660;
+          gain.gain.value = 0.06;
+          osc.connect(gain); gain.connect(ctx.destination);
+          osc.start(); osc.stop(ctx.currentTime + 0.14);
+        } catch { /* silêncio */ }
+      };
+      if (prevMsgCount.current !== null && newMsgCount > prevMsgCount.current) {
+        const last = res.messages[newMsgCount - 1];
+        if (last && last.sender_slot !== res.mySlot) {
+          setAlertBanner(`Nova mensagem de ${last.sender_name}!`);
+          playChime();
+          setTimeout(() => setAlertBanner(''), 4500);
+        }
+      }
+      if (newPending && newPending.id !== prevPendingId.current && newPending.recorded_by_slot !== res.mySlot) {
+        setAlertBanner('Resultado enviado — aguardando sua confirmação!');
+        playChime();
+        setTimeout(() => setAlertBanner(''), 6000);
+      }
+      prevMsgCount.current = newMsgCount;
+      prevPendingId.current = newPending?.id || null;
+
       setState(res);
       setAdminScoreA(res.match.score_a);
       setAdminScoreB(res.match.score_b);
@@ -300,6 +341,23 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
     }
   };
 
+  const handleAdminWO = async (winnerSlot: 'A' | 'B') => {
+    if (!state) return;
+    const wName = winnerSlot === 'A' ? state.match.player_a_name : state.match.player_b_name;
+    if (!confirm(`Aplicar W.O. dando vitória para "${wName}"?`)) return;
+    setBusy(true); setError(''); setInfo('');
+    try {
+      await callFn('admin-action', { action: 'award_walkover', matchId, winnerSlot });
+      setInfo(`W.O. aplicado! Vitória de ${wName}.`);
+      await loadState();
+      onRefreshParent();
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao aplicar W.O.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleResolveSelf = async (winnerSlot: 'A' | 'B') => {
     setBusy(true); setError(''); setInfo('');
     try {
@@ -361,12 +419,29 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
         >
           <ArrowLeft className="h-4 w-4" /> Voltar
         </button>
-        <div className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSoundEnabled((v) => !v)}
+            className="rounded-xl border border-obsidian-600 bg-obsidian-900 p-2 text-zinc-300 hover:border-loki-500/50"
+            title={soundEnabled ? 'Silenciar alertas' : 'Ativar alertas'}
+          >
+            {soundEnabled ? <Bell className="h-3.5 w-3.5 text-loki-400" /> : <BellOff className="h-3.5 w-3.5 text-zinc-500" />}
+          </button>
+          <div className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${
           isFinished ? 'bg-obsidian-800 text-zinc-300' : cd.expired ? 'bg-red-950/60 text-red-300' : 'bg-loki-500/15 text-loki-400'
         }`}>
           <Clock className="h-3.5 w-3.5" /> {isFinished ? 'Partida encerrada' : cd.label}
+          </div>
         </div>
       </div>
+
+      {alertBanner && (
+        <div className="flex items-center justify-between rounded-xl border border-loki-400/60 bg-loki-500/20 px-4 py-2.5 text-xs font-bold text-loki-200">
+          <span>{alertBanner}</span>
+          <button onClick={() => setAlertBanner('')} className="text-loki-300 hover:text-white"><X className="h-4 w-4" /></button>
+        </div>
+      )}
 
       {/* PLACAR */}
       <section className="rune-card rounded-2xl p-5">
@@ -440,6 +515,16 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
             <button onClick={() => handleAdminDeadline(-12)} disabled={busy} className="rounded-lg bg-obsidian-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-obsidian-700">-12h</button>
             <button onClick={() => handleAdminDeadline(12)} disabled={busy} className="rounded-lg bg-obsidian-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-obsidian-700">+12h</button>
             <button onClick={() => handleAdminDeadline(24)} disabled={busy} className="rounded-lg bg-obsidian-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-obsidian-700">+24h</button>
+            {!isFinished && (
+              <>
+                <button onClick={() => handleAdminWO('A')} disabled={busy} className="rounded-lg bg-red-950/70 px-3 py-1.5 text-xs font-semibold text-red-200 hover:bg-red-900">
+                  W.O. → {match.player_a_name}
+                </button>
+                <button onClick={() => handleAdminWO('B')} disabled={busy} className="rounded-lg bg-red-950/70 px-3 py-1.5 text-xs font-semibold text-red-200 hover:bg-red-900">
+                  W.O. → {match.player_b_name}
+                </button>
+              </>
+            )}
             {tournament.deck_rule === 'locked' && (
               <>
                 <button onClick={() => handleAdminUnlock(match.player_a_user_id)} disabled={busy} className="inline-flex items-center gap-1 rounded-lg bg-amber-950/60 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-900/60">

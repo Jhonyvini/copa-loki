@@ -80,18 +80,22 @@ serve(async (req) => {
         .eq('tournament_id', tournamentId)
         .in('status', ['pending', 'approved']);
 
-      const { data: existing } = await supabase
+      const maxPerPlayer = t.format === 'single_elim' ? Math.max(1, Number(t.max_entries_per_player || 1)) : 1;
+      const { data: myRegs } = await supabase
         .from('tournament_registrations')
-        .select('id, status')
+        .select('id, status, entry_number')
         .eq('tournament_id', tournamentId)
         .eq('user_id', user.id)
-        .maybeSingle();
+        .order('entry_number', { ascending: true });
 
-      if (!existing && (count || 0) >= t.max_players) {
+      const activeMyRegs = (myRegs || []).filter((r: any) => r.status === 'pending' || r.status === 'approved');
+      const rejectedReg = (myRegs || []).find((r: any) => r.status === 'rejected');
+
+      if (!rejectedReg && (count || 0) >= t.max_players) {
         return jsonResponse({ error: 'Limite de vagas atingido.' }, 400);
       }
-      if (existing?.status === 'approved') {
-        return jsonResponse({ error: 'Sua inscrição já foi aprovada!' }, 409);
+      if (!rejectedReg && activeMyRegs.length >= maxPerPlayer) {
+        return jsonResponse({ error: maxPerPlayer === 1 ? 'Você já possui uma inscrição neste torneio.' : `Você já atingiu o limite de ${maxPerPlayer} inscrições neste torneio.` }, 409);
       }
 
       const ext = mimeType === 'application/pdf' ? 'pdf' : mimeType === 'image/png' ? 'png' : mimeType === 'image/jpeg' ? 'jpg' : 'webp';
@@ -107,24 +111,80 @@ serve(async (req) => {
         return jsonResponse({ error: 'Anexe o comprovante de pagamento Pix antes de concluir.' }, 400);
       }
 
-      const { data: reg, error: rErr } = await supabase
-        .from('tournament_registrations')
-        .upsert({
-          tournament_id: tournamentId,
-          user_id: user.id,
-          nickname: profile.nickname,
-          status: 'pending',
-          receipt_storage_path: receiptPath,
-          receipt_mime_type: String(mimeType || 'image/webp'),
-          receipt_size_bytes: Number(fileSize || 0),
-          reviewed_at: null,
-          admin_note: null,
-        }, { onConflict: 'tournament_id,user_id' })
-        .select('*')
-        .single();
+      const { data: t } = await supabase.from('tournaments').select('format, max_entries_per_player, max_players').eq('id', tournamentId).single();
+      const maxPerPlayer = t?.format === 'single_elim' ? Math.max(1, Number(t?.max_entries_per_player || 1)) : 1;
+      const requestedQty = Math.max(1, Math.min(maxPerPlayer, Math.floor(Number(body.quantity || 1))));
 
-      if (rErr) return jsonResponse({ error: rErr.message }, 500);
-      return jsonResponse({ ok: true, registration: reg });
+      const { data: myRegs } = await supabase
+        .from('tournament_registrations')
+        .select('id, status, entry_number')
+        .eq('tournament_id', tournamentId)
+        .eq('user_id', user.id)
+        .order('entry_number', { ascending: true });
+
+      const activeMyRegs = (myRegs || []).filter((r: any) => r.status === 'pending' || r.status === 'approved');
+      const remainingForPlayer = Math.max(0, maxPerPlayer - activeMyRegs.length);
+      if (remainingForPlayer <= 0) {
+        return jsonResponse({ error: `Limite de ${maxPerPlayer} inscrição(ões) por jogador atingido.` }, 409);
+      }
+
+      const finalQty = Math.min(requestedQty, remainingForPlayer);
+      const { count: totalTaken } = await supabase
+        .from('tournament_registrations')
+        .select('id', { count: 'exact', head: true })
+        .eq('tournament_id', tournamentId)
+        .in('status', ['pending', 'approved']);
+      if ((totalTaken || 0) + finalQty > Number(t?.max_players || 64)) {
+        return jsonResponse({ error: 'Não há vagas suficientes disponíveis para esta quantidade.' }, 400);
+      }
+
+      const rejectedRegs = (myRegs || []).filter((r: any) => r.status === 'rejected');
+      let maxEntryNum = (myRegs || []).reduce((mx: number, r: any) => Math.max(mx, Number(r.entry_number || 1)), 0);
+      const createdRegs: any[] = [];
+
+      for (let i = 0; i < finalQty; i++) {
+        const reuse = rejectedRegs[i];
+        if (reuse) {
+          const displayNick = Number(reuse.entry_number) > 1 ? `${profile.nickname} (${reuse.entry_number})` : profile.nickname;
+          const res = await supabase
+            .from('tournament_registrations')
+            .update({
+              nickname: displayNick,
+              status: 'pending',
+              receipt_storage_path: receiptPath,
+              receipt_mime_type: String(mimeType || 'image/webp'),
+              receipt_size_bytes: Number(fileSize || 0),
+              reviewed_at: null,
+              admin_note: null,
+            })
+            .eq('id', reuse.id)
+            .select('*')
+            .single();
+          if (res.error) return jsonResponse({ error: res.error.message }, 500);
+          createdRegs.push(res.data);
+        } else {
+          maxEntryNum += 1;
+          const displayNick = maxEntryNum > 1 ? `${profile.nickname} (${maxEntryNum})` : profile.nickname;
+          const res = await supabase
+            .from('tournament_registrations')
+            .insert({
+              tournament_id: tournamentId,
+              user_id: user.id,
+              entry_number: maxEntryNum,
+              nickname: displayNick,
+              status: 'pending',
+              receipt_storage_path: receiptPath,
+              receipt_mime_type: String(mimeType || 'image/webp'),
+              receipt_size_bytes: Number(fileSize || 0),
+            })
+            .select('*')
+            .single();
+          if (res.error) return jsonResponse({ error: res.error.message }, 500);
+          createdRegs.push(res.data);
+        }
+      }
+
+      return jsonResponse({ ok: true, registration: createdRegs[0], count: createdRegs.length });
     }
 
     // ------------------------------------------------------------------
@@ -142,6 +202,7 @@ serve(async (req) => {
       return jsonResponse({ error: 'Apenas os dois jogadores desta partida e o ADM podem acessar esta sala.' }, 403);
     }
 
+    const isSelfMatch = Boolean(match.player_a_user_id && match.player_b_user_id && match.player_a_user_id === match.player_b_user_id);
     const mySlot: 'A' | 'B' | 'ADMIN' = isPlayerA ? 'A' : isPlayerB ? 'B' : 'ADMIN';
     const oppSlot: 'A' | 'B' = mySlot === 'A' ? 'B' : 'A';
     const { data: tournament } = await supabase.from('tournaments').select('*').eq('id', match.tournament_id).single();
@@ -191,6 +252,8 @@ serve(async (req) => {
       return jsonResponse({
         ok: true,
         mySlot,
+        isAdmin,
+        isSelfMatch,
         tournament,
         match,
         decksA: await signDecks(aRows, isAdmin || mySlot === 'A' || bothConfirmed),
@@ -456,6 +519,27 @@ serve(async (req) => {
       const { data: pending } = await supabase.from('game_rounds').select('id, proof_storage_path').eq('match_id', matchId).eq('round_number', roundNum).eq('status', 'pending').maybeSingle();
       if (pending?.proof_storage_path) await supabase.storage.from('deck-images').remove([pending.proof_storage_path]);
       await supabase.from('game_rounds').delete().eq('match_id', matchId).eq('round_number', roundNum).eq('status', 'pending');
+      return jsonResponse({ ok: true });
+    }
+
+    if (action === 'resolve_self_match') {
+      if (!isSelfMatch) return jsonResponse({ error: 'Esta partida não é entre duas vagas do mesmo jogador.' }, 400);
+      if (!isPlayerA && !isAdmin) return jsonResponse({ error: 'Sem permissão.' }, 403);
+      const winnerSlot = body.winnerSlot as 'A' | 'B';
+      if (winnerSlot !== 'A' && winnerSlot !== 'B') return jsonResponse({ error: 'Escolha qual vaga avança.' }, 400);
+
+      const targetWins = tournament?.best_of === 1 ? 1 : 2;
+      await supabase.from('matches').update({
+        status: 'finished',
+        winner_slot: winnerSlot,
+        score_a: winnerSlot === 'A' ? targetWins : 0,
+        score_b: winnerSlot === 'B' ? targetWins : 0,
+        finalized_at: new Date().toISOString(),
+      }).eq('id', matchId);
+
+      if (match.stage !== 'swiss') {
+        await advanceKnockoutWinner(supabase, match, winnerSlot);
+      }
       return jsonResponse({ ok: true });
     }
 

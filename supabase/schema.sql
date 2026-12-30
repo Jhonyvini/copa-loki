@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   full_name text NOT NULL,
   avatar_path text,
   role text NOT NULL DEFAULT 'player' CHECK (role IN ('player', 'admin')),
+  legacy_titles integer NOT NULL DEFAULT 0 CHECK (legacy_titles >= 0),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -28,7 +29,7 @@ $$;
 
 -- View pública: NUNCA expõe full_name!
 CREATE OR REPLACE VIEW public.public_profiles AS
-SELECT user_id, nickname, avatar_path, role, created_at
+SELECT user_id, nickname, avatar_path, role, legacy_titles, created_at
 FROM public.profiles;
 
 -- 2. CONTROLE DE TENTATIVAS DE LOGIN (rate limit)
@@ -45,6 +46,8 @@ CREATE TABLE IF NOT EXISTS public.tournaments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text NOT NULL,
   edition text NOT NULL DEFAULT '',
+  description text NOT NULL DEFAULT '',
+  max_entries_per_player integer NOT NULL DEFAULT 1 CHECK (max_entries_per_player BETWEEN 1 AND 4),
   starts_at timestamptz,
   entry_fee numeric(10, 2) NOT NULL DEFAULT 0,
   max_players integer NOT NULL DEFAULT 32 CHECK (max_players BETWEEN 2 AND 64),
@@ -81,12 +84,13 @@ CREATE TABLE IF NOT EXISTS public.tournament_registrations (
   receipt_storage_path text,
   receipt_mime_type text,
   receipt_size_bytes integer,
+  entry_number integer NOT NULL DEFAULT 1,
   had_bye boolean NOT NULL DEFAULT false,
   reviewed_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
   reviewed_at timestamptz,
   admin_note text,
   created_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (tournament_id, user_id)
+  UNIQUE (tournament_id, user_id, entry_number)
 );
 CREATE INDEX IF NOT EXISTS idx_regs_tournament ON public.tournament_registrations(tournament_id, status);
 
@@ -319,7 +323,15 @@ GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
 
-GRANT SELECT ON public.public_profiles, public.tournaments, public.public_matches TO anon, authenticated;
+CREATE OR REPLACE VIEW public.public_registration_counts AS
+SELECT
+  tournament_id,
+  COUNT(*) FILTER (WHERE status = 'approved')::integer AS approved_count,
+  COUNT(*) FILTER (WHERE status = 'pending')::integer AS pending_count
+FROM public.tournament_registrations
+GROUP BY tournament_id;
+
+GRANT SELECT ON public.public_profiles, public.tournaments, public.public_matches, public.public_registration_counts TO anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   public.profiles, public.tournaments, public.tournament_registrations,
   public.player_locked_decks, public.matches, public.match_decks,

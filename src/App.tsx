@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { History, Home, LogIn, LogOut, Shield, Swords, User } from 'lucide-react';
+import { BookOpen, History, Home, LogIn, LogOut, Shield, Swords, User } from 'lucide-react';
 import { LokiLogo } from './components/LokiLogo';
 import AuthModal from './components/AuthModal';
 import PlayerProfileModal from './components/PlayerProfileModal';
@@ -8,6 +8,7 @@ import TournamentView from './components/TournamentView';
 import HistoryView from './components/HistoryView';
 import PlayerRoom from './components/PlayerRoom';
 import AdminPanel from './components/AdminPanel';
+import RulesModal from './components/RulesModal';
 import { supabase } from './lib/supabase';
 import { computeOverallRanking } from './lib/stats';
 import { MatchRow, Profile, Tournament, TournamentRegistration } from './lib/types';
@@ -21,6 +22,7 @@ export default function App() {
 
   const [currentUser, setCurrentUser] = useState<Profile | null>(null);
   const [showAuth, setShowAuth] = useState(false);
+  const [showRules, setShowRules] = useState(false);
   const [profileModal, setProfileModal] = useState<{ userId: string; nickname: string; avatarPath?: string | null } | null>(null);
 
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
@@ -29,6 +31,7 @@ export default function App() {
   const [myRegistrations, setMyRegistrations] = useState<TournamentRegistration[]>([]);
   const [approvedCount, setApprovedCount] = useState(0);
   const [pendingCount, setPendingCount] = useState(0);
+  const [approvedPlayers, setApprovedPlayers] = useState<{ user_id: string; nickname: string; entry_number: number }[]>([]);
 
   const loadSessionProfile = useCallback(async () => {
     const { data: { session } } = await supabase.auth.getSession();
@@ -65,9 +68,15 @@ export default function App() {
         .maybeSingle();
       setApprovedCount(Number(cnt?.approved_count || 0));
       setPendingCount(Number(cnt?.pending_count || 0));
+      const { data: ap } = await supabase
+        .from('public_approved_players')
+        .select('user_id, nickname, entry_number')
+        .eq('tournament_id', active.id);
+      setApprovedPlayers((ap || []) as { user_id: string; nickname: string; entry_number: number }[]);
     } else {
       setApprovedCount(0);
       setPendingCount(0);
+      setApprovedPlayers([]);
     }
   }, []);
 
@@ -167,6 +176,9 @@ export default function App() {
             <button onClick={() => { setHistoryInitialTab('tournaments'); setView('history'); }} className={`rounded-xl px-3.5 py-2 text-xs font-semibold ${view === 'history' ? 'bg-obsidian-800 text-loki-400' : 'text-zinc-300 hover:text-white'}`}>
               Histórico
             </button>
+            <button onClick={() => setShowRules(true)} className="inline-flex items-center gap-1 rounded-xl px-3.5 py-2 text-xs font-semibold text-zinc-300 hover:text-white">
+              <BookOpen className="h-3.5 w-3.5 text-loki-400" /> Regras
+            </button>
             {currentUser?.role === 'admin' && (
               <button onClick={() => setView('admin')} className={`rounded-xl border px-3.5 py-2 text-xs font-bold ${view === 'admin' ? 'border-rune-gold bg-rune-gold/20 text-rune-gold' : 'border-loki-500/40 text-loki-400 hover:bg-loki-500/10'}`}>
                 Admin
@@ -212,6 +224,8 @@ export default function App() {
             myRegistrations={myRegistrations}
             approvedCount={approvedCount}
             pendingCount={pendingCount}
+            approvedPlayers={approvedPlayers}
+            onOpenRules={() => setShowRules(true)}
             lastArchived={lastArchived}
             ranking={ranking}
             currentUser={currentUser}
@@ -228,6 +242,7 @@ export default function App() {
           <TournamentView
             tournament={activeTournament}
             matches={activeMatches}
+            approvedPlayers={approvedPlayers}
             currentUser={currentUser}
             onOpenProfile={handleOpenProfile}
             onOpenRoom={handleOpenRoom}
@@ -296,6 +311,8 @@ export default function App() {
           )}
         </div>
       </nav>
+
+      {showRules && <RulesModal onClose={() => setShowRules(false)} />}
 
       {showAuth && (
         <AuthModal
