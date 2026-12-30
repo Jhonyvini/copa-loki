@@ -1,6 +1,7 @@
 import { Clock, Shield, Trophy } from 'lucide-react';
 import { computeSwissStandingsClient } from '../lib/stats';
 import { formatCountdown } from '../lib/supabase';
+import { RichText } from './RichText';
 import { MatchRow, Profile, Tournament } from '../lib/types';
 
 interface Props {
@@ -178,6 +179,11 @@ export default function TournamentView({ tournament, matches, currentUser, onOpe
             : `Eliminação Simples • MD${tournament.best_of} • ${tournament.deck_count} deck(s)`}
           {' • '}Toque no nickname de qualquer jogador para ver o perfil.
         </p>
+        {tournament.description && (
+          <div className="mt-3 border-t border-obsidian-700 pt-3">
+            <RichText text={tournament.description} />
+          </div>
+        )}
       </div>
 
       {tournament.phase === 'registration' && (

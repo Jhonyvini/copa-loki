@@ -40,6 +40,8 @@ export default function AdminPanel({
   // Form Novo Torneio (SEM digitar nomes de jogadores!)
   const [name, setName] = useState('Copa Loki');
   const [edition, setEdition] = useState('');
+  const [description, setDescription] = useState('');
+  const [maxEntriesPerPlayer, setMaxEntriesPerPlayer] = useState(1);
   const [startsAt, setStartsAt] = useState('');
   const [entryFee, setEntryFee] = useState(10);
   const [maxPlayers, setMaxPlayers] = useState(16);
@@ -94,6 +96,8 @@ export default function AdminPanel({
         action: 'create_tournament',
         name,
         edition,
+        description,
+        maxEntriesPerPlayer: format === 'single_elim' ? maxEntriesPerPlayer : 1,
         startsAt: startsAt || null,
         entryFee,
         maxPlayers,
@@ -363,6 +367,40 @@ export default function AdminPanel({
                 Banimento ligado (cada jogador bane 1 deck do adversário)
               </label>
             )}
+          </div>
+
+          {format === 'single_elim' && (
+            <div className="rounded-xl border border-loki-500/25 bg-obsidian-950/70 p-4">
+              <label className="mb-1 block text-xs text-zinc-300">
+                Máximo de inscrições por jogador <span className="text-zinc-500">(só no Mata-Mata)</span>
+              </label>
+              <select
+                value={maxEntriesPerPlayer}
+                onChange={(e) => setMaxEntriesPerPlayer(Number(e.target.value))}
+                className="w-full rounded-xl border border-obsidian-600 bg-obsidian-900 px-3 py-2 text-sm text-white sm:w-64"
+              >
+                <option value={1}>1 vaga por jogador</option>
+                <option value={2}>Até 2 vagas por jogador</option>
+                <option value={3}>Até 3 vagas por jogador</option>
+                <option value={4}>Até 4 vagas por jogador</option>
+              </select>
+              <p className="mt-1 text-[11px] text-zinc-400">
+                O sistema evita colocar duas inscrições do mesmo jogador frente a frente nas primeiras rodadas.
+              </p>
+            </div>
+          )}
+
+          <div>
+            <label className="mb-1 block text-xs text-zinc-300">
+              Descrição do torneio <span className="text-zinc-500">(regras, premiação e links)</span>
+            </label>
+            <textarea
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Ex: Premiação R$ 100 para o campeão! Grupo do WhatsApp: https://chat.whatsapp.com/..."
+              className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white outline-none focus:border-loki-500"
+            />
           </div>
 
           {format === 'swiss' && (

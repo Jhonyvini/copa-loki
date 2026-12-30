@@ -2,12 +2,13 @@ import { useState } from 'react';
 import { Calendar, Check, Copy, Layers, ShieldCheck, Swords, Trophy, Upload, Users, X } from 'lucide-react';
 import { callFn, formatBRL, formatDateTime, PIX_CPF } from '../lib/supabase';
 import { computeSwissStandingsClient } from '../lib/stats';
+import { RichText } from './RichText';
 import { MatchRow, OverallRankingRow, Profile, Tournament, TournamentRegistration } from '../lib/types';
 
 interface Props {
   activeTournament: Tournament | null;
   activeMatches: MatchRow[];
-  myRegistration: TournamentRegistration | null;
+  myRegistrations: TournamentRegistration[];
   approvedCount: number;
   pendingCount: number;
   lastArchived: Tournament | null;
@@ -24,7 +25,7 @@ interface Props {
 export default function HomeView({
   activeTournament,
   activeMatches,
-  myRegistration,
+  myRegistrations,
   approvedCount,
   pendingCount,
   lastArchived,
@@ -216,29 +217,50 @@ export default function HomeView({
                     : ` • Cut ${activeTournament.swiss_playoff_cut.toUpperCase()}`}
                 </span>
               )}
+              {activeTournament.format === 'single_elim' && (activeTournament.max_entries_per_player || 1) > 1 && (
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-obsidian-950/80 px-2.5 py-1 border border-loki-500/30 text-loki-300">
+                  Até {activeTournament.max_entries_per_player} vagas por jogador
+                </span>
+              )}
             </div>
 
+            {activeTournament.description && (
+              <div className="mt-4 rounded-2xl border border-obsidian-700 bg-obsidian-950/75 p-4">
+                <RichText text={activeTournament.description} />
+              </div>
+            )}
+
             <div className="mt-6 flex flex-wrap items-center gap-3">
-              {activeTournament.phase === 'registration' && (
-                <>
-                  {myRegistration?.status === 'approved' ? (
-                    <div className="inline-flex items-center gap-2 rounded-xl border border-loki-500/50 bg-loki-500/15 px-5 py-3 text-sm font-bold text-loki-400">
-                      <Check className="h-4 w-4" /> Inscrição Aprovada!
-                    </div>
-                  ) : myRegistration?.status === 'pending' ? (
-                    <div className="inline-flex items-center gap-2 rounded-xl border border-rune-gold/50 bg-rune-gold/10 px-5 py-3 text-sm font-bold text-rune-gold">
-                      Inscrição Pendente (aguardando ADM)
-                    </div>
-                  ) : (
-                    <button
-                      onClick={handleRegisterClick}
-                      className="rounded-xl bg-loki-500 px-6 py-3 text-sm font-bold text-obsidian-950 transition hover:bg-loki-400"
-                    >
-                      {myRegistration?.status === 'rejected' ? 'Reenviar Comprovante' : 'Registrar-se'}
-                    </button>
-                  )}
-                </>
-              )}
+              {activeTournament.phase === 'registration' && (() => {
+                const maxPerPlayer = activeTournament.format === 'single_elim' ? Math.max(1, Number(activeTournament.max_entries_per_player || 1)) : 1;
+                const myApproved = myRegistrations.filter((r) => r.status === 'approved').length;
+                const myPending = myRegistrations.filter((r) => r.status === 'pending').length;
+                const myRejected = myRegistrations.some((r) => r.status === 'rejected');
+                const usedCount = myApproved + myPending;
+                const canBuyMore = usedCount < maxPerPlayer && (approvedCount + pendingCount) < activeTournament.max_players;
+                return (
+                  <>
+                    {myApproved > 0 && (
+                      <div className="inline-flex items-center gap-2 rounded-xl border border-loki-500/50 bg-loki-500/15 px-4 py-2.5 text-sm font-bold text-loki-400">
+                        <Check className="h-4 w-4" /> {myApproved === 1 ? '1 vaga aprovada' : `${myApproved} vagas aprovadas`}
+                      </div>
+                    )}
+                    {myPending > 0 && (
+                      <div className="inline-flex items-center gap-2 rounded-xl border border-rune-gold/50 bg-rune-gold/10 px-4 py-2.5 text-sm font-bold text-rune-gold">
+                        {myPending === 1 ? '1 vaga pendente' : `${myPending} vagas pendentes`}
+                      </div>
+                    )}
+                    {canBuyMore && (
+                      <button
+                        onClick={handleRegisterClick}
+                        className="rounded-xl bg-loki-500 px-6 py-3 text-sm font-bold text-obsidian-950 transition hover:bg-loki-400"
+                      >
+                        {usedCount > 0 ? 'Comprar outra vaga' : myRejected ? 'Reenviar Comprovante' : 'Registrar-se'}
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
               <button
                 onClick={onGoTournament}
                 className="rounded-xl border border-obsidian-600 bg-obsidian-900 px-5 py-3 text-sm font-semibold text-white transition hover:border-loki-500/50"

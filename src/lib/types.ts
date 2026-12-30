@@ -11,6 +11,8 @@ export interface Tournament {
   id: string;
   name: string;
   edition: string;
+  description?: string;
+  max_entries_per_player?: number;
   starts_at: string | null;
   entry_fee: number;
   max_players: number;
@@ -44,6 +46,7 @@ export interface TournamentRegistration {
   receipt_mime_type: string | null;
   receipt_size_bytes: number | null;
   receipt_signed_url?: string | null;
+  entry_number?: number;
   had_bye: boolean;
   created_at: string;
   reviewed_at: string | null;

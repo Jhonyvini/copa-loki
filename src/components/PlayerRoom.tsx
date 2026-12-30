@@ -56,6 +56,7 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
   // Registro de jogo (MD1/MD3)
   const [winnerSlot, setWinnerSlot] = useState<'A' | 'B'>('A');
   const [cubes, setCubes] = useState(2);
+  const [selectedBanDeck, setSelectedBanDeck] = useState<number | null>(null);
   const [proofFile, setProofFile] = useState<File | null>(null);
 
   // Chat
@@ -154,6 +155,7 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
         matchId,
         bannedDeckNumber,
       });
+      setSelectedBanDeck(null);
       setInfo(res.revealed ? 'Banimentos revelados!' : 'Banimento travado! Aguardando adversário.');
       await loadState();
     } catch (err) {
@@ -534,37 +536,120 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
               ))}
             </div>
           ) : (
-            <div>
-              <h4 className="mb-2 text-xs font-bold uppercase text-zinc-300">Decks do Adversário</h4>
-              <div className="grid gap-3 sm:grid-cols-3">
-                {oppDecks.map((d) => {
-                  const isBanned = (mySlot === 'A' ? bannedOnB : bannedOnA) === d.deck_number;
-                  return (
-                    <div key={d.id} className={`rounded-xl border p-2 ${isBanned ? 'border-red-500 bg-red-950/40' : 'border-obsidian-600 bg-obsidian-950'}`}>
-                      {d.signed_url && <img src={d.signed_url} alt={`Deck ${d.deck_number}`} className="h-36 w-full rounded-lg object-cover" />}
-                      <div className="mt-2 flex items-center justify-between">
-                        <span className="text-xs font-bold text-white">Deck {d.deck_number}</span>
-                        {isBanned && <span className="text-[10px] font-bold text-red-400">BANIDO</span>}
+            <div className="space-y-6">
+              <div>
+                <h4 className="mb-2 text-xs font-bold uppercase text-zinc-300">Decks do Adversário</h4>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {oppDecks.map((d) => {
+                    const isBanned = (mySlot === 'A' ? bannedOnB : bannedOnA) === d.deck_number;
+                    const isSelected = selectedBanDeck === d.deck_number;
+                    return (
+                      <div
+                        key={d.id}
+                        className={`rounded-xl border p-2 transition ${
+                          isBanned
+                            ? 'border-red-500 bg-red-950/40'
+                            : isSelected
+                              ? 'border-amber-400 bg-amber-950/30 ring-2 ring-amber-400/50'
+                              : 'border-obsidian-600 bg-obsidian-950'
+                        }`}
+                      >
+                        {d.signed_url && <img src={d.signed_url} alt={`Deck ${d.deck_number}`} className="h-36 w-full rounded-lg object-cover" />}
+                        <div className="mt-2 flex items-center justify-between">
+                          <span className="text-xs font-bold text-white">Deck {d.deck_number}</span>
+                          {isBanned && <span className="text-[10px] font-bold text-red-400">BANIDO POR VOCÊ</span>}
+                        </div>
+                        {banEnabled && !myCommit && bothConfirmed && (
+                          <button
+                            onClick={() => setSelectedBanDeck(d.deck_number)}
+                            disabled={busy}
+                            className={`mt-2 flex w-full items-center justify-center gap-1 rounded-lg py-1.5 text-xs font-bold transition ${
+                              isSelected
+                                ? 'bg-amber-400 text-obsidian-950'
+                                : 'bg-red-600 text-white hover:bg-red-500'
+                            }`}
+                          >
+                            <Ban className="h-3.5 w-3.5" /> {isSelected ? 'Selecionado' : 'Banir este'}
+                          </button>
+                        )}
                       </div>
-                      {banEnabled && !myCommit && bothConfirmed && (
-                        <button
-                          onClick={() => handleBan(d.deck_number)}
-                          disabled={busy}
-                          className="mt-2 flex w-full items-center justify-center gap-1 rounded-lg bg-red-600 py-1.5 text-xs font-bold text-white hover:bg-red-500"
-                        >
-                          <Ban className="h-3.5 w-3.5" /> Banir este
-                        </button>
-                      )}
+                    );
+                  })}
+                </div>
+
+                {banEnabled && !myCommit && bothConfirmed && selectedBanDeck !== null && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/50 bg-red-950/40 p-3.5">
+                    <p className="text-xs font-semibold text-red-100">
+                      Confirmar banimento do <strong>Deck {selectedBanDeck}</strong> do adversário? Depois de confirmar não dá para trocar.
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBanDeck(null)}
+                        disabled={busy}
+                        className="rounded-lg bg-obsidian-800 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-obsidian-700"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleBan(selectedBanDeck)}
+                        disabled={busy}
+                        className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-red-500 disabled:opacity-50"
+                      >
+                        <Check className="h-3.5 w-3.5" /> Confirmar Banimento
+                      </button>
                     </div>
-                  );
-                })}
+                  </div>
+                )}
               </div>
+
+              {/* MEUS DECKS — mostra qual o adversário baniu! */}
+              {myDecks.length > 0 && (
+                <div className="border-t border-obsidian-700 pt-5">
+                  <h4 className="mb-2 text-xs font-bold uppercase text-loki-400">Meus Decks</h4>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    {myDecks.map((d) => {
+                      const bannedByOpp = (mySlot === 'A' ? bannedOnA : bannedOnB) === d.deck_number;
+                      return (
+                        <div
+                          key={d.id}
+                          className={`rounded-xl border p-2 ${
+                            bannedByOpp ? 'border-red-500 bg-red-950/45' : 'border-loki-500/35 bg-obsidian-950'
+                          }`}
+                        >
+                          {d.signed_url && (
+                            <img
+                              src={d.signed_url}
+                              alt={`Meu Deck ${d.deck_number}`}
+                              className={`h-36 w-full rounded-lg object-cover ${bannedByOpp ? 'opacity-55 grayscale' : ''}`}
+                            />
+                          )}
+                          <div className="mt-2 flex items-center justify-between gap-1">
+                            <span className="text-xs font-bold text-white">Deck {d.deck_number}</span>
+                            {bannedByOpp ? (
+                              <span className="rounded bg-red-600/80 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                BANIDO
+                              </span>
+                            ) : reveals.length === 2 ? (
+                              <span className="rounded bg-loki-500/20 px-1.5 py-0.5 text-[10px] font-bold text-loki-400">
+                                LIBERADO
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {banEnabled && myCommit && reveals.length < 2 && (
-                <p className="mt-3 text-xs text-amber-300">Seu banimento está travado! Aguardando o adversário banir.</p>
+                <p className="text-xs text-amber-300">Seu banimento está travado! Aguardando o adversário banir.</p>
               )}
               {reveals.length === 2 && (
-                <div className="mt-3 rounded-xl border border-loki-500/30 bg-obsidian-950 p-3 text-xs text-zinc-300">
-                  Banimentos revelados! Você pode escolher livremente qualquer um dos seus baralhos não banidos a cada jogo.
+                <div className="rounded-xl border border-loki-500/30 bg-obsidian-950 p-3 text-xs text-zinc-300">
+                  Banimentos revelados! Você pode escolher livremente qualquer um dos seus baralhos marcados como <strong>LIBERADO</strong> a cada jogo.
                 </div>
               )}
             </div>
@@ -627,17 +712,33 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-3">
                 <div>
-                  <label className="mb-1 block text-xs text-zinc-300">Cubos (1 a 10)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={cubes}
-                    onChange={(e) => setCubes(Number(e.target.value))}
-                    className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white"
-                  />
+                  <div className="mb-2 flex items-center justify-between">
+                    <label className="text-xs font-semibold text-zinc-200">Quantidade de cubos</label>
+                    <span className="rounded-full bg-loki-500/20 px-2.5 py-0.5 text-xs font-bold text-loki-400">
+                      {cubes} {cubes === 1 ? 'cubo' : 'cubos'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-10">
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => {
+                      const active = n === cubes;
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setCubes(n)}
+                          className={`flex h-11 flex-col items-center justify-center rounded-xl border text-sm font-bold transition ${
+                            active
+                              ? 'border-loki-400 bg-loki-500 text-obsidian-950 shadow-lg shadow-loki-500/25 scale-[1.03]'
+                              : 'border-obsidian-600 bg-obsidian-950 text-zinc-300 hover:border-loki-500/60 hover:text-white'
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-zinc-300">Print opcional</label>
@@ -645,7 +746,7 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
                     onChange={(e) => setProofFile(e.target.files?.[0] || null)}
-                    className="w-full text-[11px] text-zinc-400"
+                    className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-[11px] text-zinc-400"
                   />
                 </div>
               </div>

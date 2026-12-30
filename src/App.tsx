@@ -26,7 +26,7 @@ export default function App() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [allMatches, setAllMatches] = useState<MatchRow[]>([]);
   const [publicProfiles, setPublicProfiles] = useState<Profile[]>([]);
-  const [myRegistration, setMyRegistration] = useState<TournamentRegistration | null>(null);
+  const [myRegistrations, setMyRegistrations] = useState<TournamentRegistration[]>([]);
   const [approvedCount, setApprovedCount] = useState(0);
   const [pendingCount, setPendingCount] = useState(0);
 
@@ -58,12 +58,13 @@ export default function App() {
 
     const active = tList.find((t) => t.is_active) || null;
     if (active) {
-      const [{ count: appC }, { count: pendC }] = await Promise.all([
-        supabase.from('tournament_registrations').select('id', { count: 'exact', head: true }).eq('tournament_id', active.id).eq('status', 'approved'),
-        supabase.from('tournament_registrations').select('id', { count: 'exact', head: true }).eq('tournament_id', active.id).eq('status', 'pending'),
-      ]);
-      setApprovedCount(appC || 0);
-      setPendingCount(pendC || 0);
+      const { data: cnt } = await supabase
+        .from('public_registration_counts')
+        .select('approved_count, pending_count')
+        .eq('tournament_id', active.id)
+        .maybeSingle();
+      setApprovedCount(Number(cnt?.approved_count || 0));
+      setPendingCount(Number(cnt?.pending_count || 0));
     } else {
       setApprovedCount(0);
       setPendingCount(0);
@@ -74,7 +75,7 @@ export default function App() {
 
   const loadMyReg = useCallback(async () => {
     if (!currentUser || !activeTournament) {
-      setMyRegistration(null);
+      setMyRegistrations([]);
       return;
     }
     const { data } = await supabase
@@ -82,8 +83,8 @@ export default function App() {
       .select('*')
       .eq('tournament_id', activeTournament.id)
       .eq('user_id', currentUser.user_id)
-      .maybeSingle();
-    setMyRegistration((data as TournamentRegistration) || null);
+      .order('entry_number', { ascending: true });
+    setMyRegistrations((data || []) as TournamentRegistration[]);
   }, [currentUser, activeTournament]);
 
   useEffect(() => {
@@ -208,7 +209,7 @@ export default function App() {
           <HomeView
             activeTournament={activeTournament}
             activeMatches={activeMatches}
-            myRegistration={myRegistration}
+            myRegistrations={myRegistrations}
             approvedCount={approvedCount}
             pendingCount={pendingCount}
             lastArchived={lastArchived}
