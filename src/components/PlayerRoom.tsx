@@ -18,6 +18,8 @@ import { BanReveal, DeckRow, GameRound, MatchMessage, MatchRow, Tournament } fro
 
 interface RoomState {
   mySlot: 'A' | 'B' | 'ADMIN';
+  isAdmin?: boolean;
+  isSelfMatch?: boolean;
   tournament: Tournament;
   match: MatchRow;
   decksA: DeckRow[];
@@ -298,6 +300,20 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
     }
   };
 
+  const handleResolveSelf = async (winnerSlot: 'A' | 'B') => {
+    setBusy(true); setError(''); setInfo('');
+    try {
+      await callFn('tournament-action', { action: 'resolve_self_match', matchId, winnerSlot });
+      setInfo('Vaga vencedora definida e avançada!');
+      await loadState();
+      onRefreshParent();
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao definir vaga.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (loading) {
     return <div className="rune-card rounded-2xl p-8 text-center text-sm text-zinc-400">Carregando sala...</div>;
   }
@@ -314,7 +330,8 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
   }
 
   const { mySlot, tournament, match, decksA, decksB, myLockedDecks, commits, reveals, rounds, messages } = state;
-  const isAdmin = mySlot === 'ADMIN';
+  const isAdmin = Boolean(state.isAdmin || mySlot === 'ADMIN');
+  const isSelfMatch = Boolean(state.isSelfMatch || (match.player_a_user_id && match.player_b_user_id && match.player_a_user_id === match.player_b_user_id));
   const deckCount = tournament.deck_count || 3;
   const banEnabled = Boolean(tournament.ban_enabled) && deckCount >= 2;
   const myConfirmed = mySlot === 'A' ? Boolean(match.player_a_decks_confirmed_at) : mySlot === 'B' ? Boolean(match.player_b_decks_confirmed_at) : false;
@@ -385,6 +402,34 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
         {info && <div className="mt-3 rounded-xl border border-loki-500/40 bg-loki-500/15 px-3 py-2 text-xs text-loki-300">{info}</div>}
       </section>
 
+      {/* CONFRONTO ENTRE DUAS VAGAS DO MESMO JOGADOR */}
+      {isSelfMatch && !isFinished && (
+        <section className="rune-card rounded-2xl border-loki-500/40 p-5 text-center">
+          <h3 className="font-display text-base font-bold text-loki-400">
+            Confronto entre suas próprias vagas
+          </h3>
+          <p className="mt-1 text-xs text-zinc-300">
+            Não precisa enviar deck nem banimento. Escolha diretamente qual das suas duas inscrições avança:
+          </p>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <button
+              onClick={() => handleResolveSelf('A')}
+              disabled={busy}
+              className="rounded-xl bg-loki-500 py-3 text-sm font-bold text-obsidian-950 transition hover:bg-loki-400 disabled:opacity-50"
+            >
+              Avançar {match.player_a_name}
+            </button>
+            <button
+              onClick={() => handleResolveSelf('B')}
+              disabled={busy}
+              className="rounded-xl bg-loki-500 py-3 text-sm font-bold text-obsidian-950 transition hover:bg-loki-400 disabled:opacity-50"
+            >
+              Avançar {match.player_b_name}
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* PAINEL RÁPIDO ADM DENTRO DA SALA */}
       {isAdmin && (
         <section className="rune-card rounded-2xl border-rune-gold/40 p-5">
@@ -442,7 +487,7 @@ export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshPa
       )}
 
       {/* ENVIO DE DECKS (JOGADORES) */}
-      {!isAdmin && !myConfirmed && !isFinished && (
+      {!isSelfMatch && mySlot !== 'ADMIN' && !myConfirmed && !isFinished && (
         <section className="rune-card rounded-2xl p-5">
           <h3 className="flex items-center gap-2 font-display text-base font-bold text-white">
             <Lock className="h-4 w-4 text-loki-400" /> Seus Baralhos ({deckCount})

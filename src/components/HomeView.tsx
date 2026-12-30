@@ -41,6 +41,7 @@ export default function HomeView({
   const [showPixModal, setShowPixModal] = useState(false);
   const [copied, setCopied] = useState(false);
   const [file, setFile] = useState<File | null>(null);
+  const [quantity, setQuantity] = useState(1);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -63,6 +64,7 @@ export default function HomeView({
     setError('');
     setSuccessMsg('');
     setFile(null);
+    setQuantity(1);
     setShowPixModal(true);
   };
 
@@ -105,6 +107,7 @@ export default function HomeView({
         receiptPath: path,
         mimeType: file.type,
         fileSize: file.size,
+        quantity,
       });
 
       setSuccessMsg('Inscrição enviada! Aguarde a aprovação do ADM.');
@@ -488,11 +491,39 @@ export default function HomeView({
               Faça o pagamento fora do site via Pix e anexe o comprovante abaixo.
             </p>
 
+            {(() => {
+              const maxPerPlayer = activeTournament.format === 'single_elim' ? Math.max(1, Number(activeTournament.max_entries_per_player || 1)) : 1;
+              const usedByMe = myRegistrations.filter((r) => r.status === 'pending' || r.status === 'approved').length;
+              const slotsLeft = Math.max(1, activeTournament.max_players - (approvedCount + pendingCount));
+              const maxBuyNow = Math.max(1, Math.min(maxPerPlayer - usedByMe, slotsLeft));
+              return maxBuyNow > 1 ? (
+                <div className="mt-4">
+                  <label className="mb-1.5 block text-xs font-semibold text-zinc-300">Quantas inscrições deseja comprar?</label>
+                  <div className="grid grid-cols-4 gap-2">
+                    {Array.from({ length: maxBuyNow }, (_, i) => i + 1).map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => setQuantity(q)}
+                        className={`rounded-xl border py-2 text-xs font-bold transition ${
+                          quantity === q
+                            ? 'border-loki-400 bg-loki-500 text-obsidian-950'
+                            : 'border-obsidian-600 bg-obsidian-950 text-zinc-300 hover:border-loki-500/60'
+                        }`}
+                      >
+                        {q} {q === 1 ? 'vaga' : 'vagas'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null;
+            })()}
+
             <div className="mt-4 rounded-2xl border border-loki-500/30 bg-obsidian-950 p-4">
               <div className="flex items-center justify-between text-xs text-zinc-400">
-                <span>Valor da inscrição</span>
+                <span>{quantity > 1 ? `Total (${quantity} inscrições)` : 'Valor da inscrição'}</span>
                 <span className="font-display text-base font-bold text-rune-gold">
-                  {activeTournament.entry_fee > 0 ? formatBRL(activeTournament.entry_fee) : 'Grátis'}
+                  {activeTournament.entry_fee > 0 ? formatBRL(activeTournament.entry_fee * quantity) : 'Grátis'}
                 </span>
               </div>
               <div className="mt-3 border-t border-obsidian-700 pt-3">
