@@ -42,7 +42,8 @@ async function createKnockoutBracket(
   tournamentId: string,
   seededPlayers: { user_id: string; nickname: string }[],
   stage: 'knockout' | 'playoff',
-  startMatchNum = 1
+  startMatchNum = 1,
+  hasThirdPlace = false
 ) {
   let size = 2;
   while (size < seededPlayers.length) size *= 2;
@@ -97,6 +98,26 @@ async function createKnockoutBracket(
       const cur = roundsCreated[r][p];
       const nxt = roundsCreated[r + 1][Math.floor(p / 2)];
       await supabase.from('matches').update({ next_match_id: nxt.id, next_slot: p % 2 === 0 ? 'A' : 'B' }).eq('id', cur.id);
+    }
+  }
+
+  // Disputa de 3º Lugar: perdedores das semifinais se enfrentam!
+  if (hasThirdPlace && totalRounds >= 2 && roundsCreated[totalRounds - 2]?.length === 2) {
+    const { data: thirdMatch } = await supabase.from('matches').insert({
+      tournament_id: tournamentId,
+      match_number: matchNum++,
+      stage,
+      round_idx: totalRounds - 1,
+      round_label: stage === 'playoff' ? 'Playoff • Disputa de 3º Lugar' : 'Disputa de 3º Lugar',
+      bracket_pos: 1,
+      player_a_name: 'Perdedor Semi 1',
+      player_b_name: 'Perdedor Semi 2',
+      status: 'pending_opponent',
+    }).select('*').single();
+    if (thirdMatch) {
+      const semis = roundsCreated[totalRounds - 2];
+      await supabase.from('matches').update({ loser_next_match_id: thirdMatch.id, loser_next_slot: 'A' }).eq('id', semis[0].id);
+      await supabase.from('matches').update({ loser_next_match_id: thirdMatch.id, loser_next_slot: 'B' }).eq('id', semis[1].id);
     }
   }
 
@@ -163,6 +184,13 @@ serve(async (req) => {
       const maxPlayers = Math.min(64, Math.max(2, Number(body.maxPlayers || 32)));
       const format = body.format === 'swiss' ? 'swiss' : 'single_elim';
       const maxEntriesPerPlayer = format === 'single_elim' ? Math.min(4, Math.max(1, Number(body.maxEntriesPerPlayer || 1))) : 1;
+      const prize1Cash = Math.max(0, Number(body.prize1Cash || 0));
+      const prize1Extra = String(body.prize1Extra || '').trim();
+      const prize2Cash = Math.max(0, Number(body.prize2Cash || 0));
+      const prize2Extra = String(body.prize2Extra || '').trim();
+      const prize3Cash = Math.max(0, Number(body.prize3Cash || 0));
+      const prize3Extra = String(body.prize3Extra || '').trim();
+      const hasThirdPlace = Boolean(body.hasThirdPlace);
       const bestOf = Number(body.bestOf) === 1 ? 1 : 3;
       const deckCount = [1, 2, 3].includes(Number(body.deckCount)) ? Number(body.deckCount) : 3;
       const banEnabled = deckCount >= 2 ? Boolean(body.banEnabled) : false;
@@ -170,10 +198,10 @@ serve(async (req) => {
       const swissRounds = Number(body.swissRounds) || recommendedSwissRounds(maxPlayers);
       const swissPlayoffCut = ['none', 'top4', 'top8'].includes(body.swissPlayoffCut) ? body.swissPlayoffCut : 'none';
 
-      // Apenas 1 torneio ativo por vez
-      const { data: activeExisting } = await supabase.from('tournaments').select('id, name').eq('is_active', true).maybeSingle();
-      if (activeExisting) {
-        return jsonResponse({ error: `Já existe um torneio ativo ("${activeExisting.name}"). Encerre ou cancele ele antes de criar outro.` }, 409);
+      // Até 3 torneios ativos simultâneos
+      const { count: activeCount } = await supabase.from('tournaments').select('id', { count: 'exact', head: true }).eq('is_active', true);
+      if ((activeCount || 0) >= 3) {
+        return jsonResponse({ error: 'Limite de 3 torneios ativos simultâneos atingido. Encerre ou cancele um antes de criar outro.' }, 409);
       }
 
       const { data: t, error } = await supabase.from('tournaments').insert({
@@ -181,6 +209,13 @@ serve(async (req) => {
         edition,
         description,
         max_entries_per_player: maxEntriesPerPlayer,
+        prize_1_cash: prize1Cash,
+        prize_1_extra: prize1Extra,
+        prize_2_cash: prize2Cash,
+        prize_2_extra: prize2Extra,
+        prize_3_cash: prize3Cash,
+        prize_3_extra: prize3Extra,
+        has_third_place: hasThirdPlace,
         starts_at: startsAt,
         entry_fee: entryFee,
         max_players: maxPlayers,
@@ -419,7 +454,7 @@ serve(async (req) => {
           }
         }
         const seeded = placed.filter(Boolean) as { user_id: string; nickname: string }[];
-        const size = await createKnockoutBracket(supabase, tournamentId, seeded, 'knockout', 1);
+        const size = await createKnockoutBracket(supabase, tournamentId, seeded, 'knockout', 1, Boolean(t.has_third_place));
         await supabase.from('tournaments').update({
           phase: 'playoffs',
           status: 'in_progress',
@@ -511,7 +546,7 @@ serve(async (req) => {
         allMatches || []
       );
       const top = standings.slice(0, Math.min(cut, standings.length)).map((s) => ({ user_id: s.user_id, nickname: s.nickname }));
-      await createKnockoutBracket(supabase, tournamentId, top, 'playoff', (allMatches || []).length + 1);
+      await createKnockoutBracket(supabase, tournamentId, top, 'playoff', (allMatches || []).length + 1, Boolean(t?.has_third_place));
       await supabase.from('tournaments').update({ phase: 'playoffs' }).eq('id', tournamentId);
       return jsonResponse({ ok: true, cut: top.length });
     }
@@ -539,14 +574,27 @@ serve(async (req) => {
       }).eq('id', matchId);
 
       // Se for mata-mata / playoff, atualiza quem avança na próxima partida
-      if (m.stage !== 'swiss' && m.next_match_id && winnerSlot !== 'DRAW') {
-        const wId = winnerSlot === 'A' ? m.player_a_user_id : m.player_b_user_id;
-        const wName = winnerSlot === 'A' ? m.player_a_name : m.player_b_name;
-        const { data: next } = await supabase.from('matches').update(
-          m.next_slot === 'A' ? { player_a_user_id: wId, player_a_name: wName } : { player_b_user_id: wId, player_b_name: wName }
-        ).eq('id', m.next_match_id).select('*').single();
-        if (next && next.player_a_user_id && next.player_b_user_id && next.status === 'pending_opponent') {
-          await supabase.from('matches').update({ status: 'waiting_decks', deadline_at: defaultDeadline() }).eq('id', next.id);
+      if (m.stage !== 'swiss' && winnerSlot !== 'DRAW') {
+        const lSlot: 'A' | 'B' = winnerSlot === 'A' ? 'B' : 'A';
+        if (m.next_match_id) {
+          const wId = winnerSlot === 'A' ? m.player_a_user_id : m.player_b_user_id;
+          const wName = winnerSlot === 'A' ? m.player_a_name : m.player_b_name;
+          const { data: next } = await supabase.from('matches').update(
+            m.next_slot === 'A' ? { player_a_user_id: wId, player_a_name: wName } : { player_b_user_id: wId, player_b_name: wName }
+          ).eq('id', m.next_match_id).select('*').single();
+          if (next && next.player_a_user_id && next.player_b_user_id && next.status === 'pending_opponent') {
+            await supabase.from('matches').update({ status: 'waiting_decks', deadline_at: defaultDeadline() }).eq('id', next.id);
+          }
+        }
+        if (m.loser_next_match_id) {
+          const lId = lSlot === 'A' ? m.player_a_user_id : m.player_b_user_id;
+          const lName = lSlot === 'A' ? m.player_a_name : m.player_b_name;
+          const { data: third } = await supabase.from('matches').update(
+            m.loser_next_slot === 'A' ? { player_a_user_id: lId, player_a_name: lName } : { player_b_user_id: lId, player_b_name: lName }
+          ).eq('id', m.loser_next_match_id).select('*').single();
+          if (third && third.player_a_user_id && third.player_b_user_id && third.status === 'pending_opponent') {
+            await supabase.from('matches').update({ status: 'waiting_decks', deadline_at: defaultDeadline() }).eq('id', third.id);
+          }
         }
       }
 
@@ -599,7 +647,7 @@ serve(async (req) => {
       let championNick: string | null = null;
       let runnerUpNick: string | null = null;
 
-      const koFinal = (ms || []).find((m: any) => m.stage !== 'swiss' && !m.next_match_id && m.winner_slot && m.winner_slot !== 'DRAW');
+      const koFinal = (ms || []).find((m: any) => m.stage !== 'swiss' && !m.next_match_id && m.bracket_pos === 0 && m.winner_slot && m.winner_slot !== 'DRAW');
       if (koFinal) {
         championUserId = koFinal.winner_slot === 'A' ? koFinal.player_a_user_id : koFinal.player_b_user_id;
         championNick = koFinal.winner_slot === 'A' ? koFinal.player_a_name : koFinal.player_b_name;
@@ -660,6 +708,13 @@ serve(async (req) => {
       if (existing.format === 'single_elim' && body.maxEntriesPerPlayer !== undefined) {
         updates.max_entries_per_player = Math.min(4, Math.max(1, Number(body.maxEntriesPerPlayer || 1)));
       }
+      if (body.prize1Cash !== undefined) updates.prize_1_cash = Math.max(0, Number(body.prize1Cash || 0));
+      if (typeof body.prize1Extra === 'string') updates.prize_1_extra = body.prize1Extra.trim();
+      if (body.prize2Cash !== undefined) updates.prize_2_cash = Math.max(0, Number(body.prize2Cash || 0));
+      if (typeof body.prize2Extra === 'string') updates.prize_2_extra = body.prize2Extra.trim();
+      if (body.prize3Cash !== undefined) updates.prize_3_cash = Math.max(0, Number(body.prize3Cash || 0));
+      if (typeof body.prize3Extra === 'string') updates.prize_3_extra = body.prize3Extra.trim();
+      if (body.hasThirdPlace !== undefined) updates.has_third_place = Boolean(body.hasThirdPlace);
 
       const { data: t, error } = await supabase.from('tournaments').update(updates).eq('id', tournamentId).select('*').single();
       if (error) return jsonResponse({ error: error.message }, 500);
@@ -685,14 +740,27 @@ serve(async (req) => {
         finalized_at: new Date().toISOString(),
       }).eq('id', matchId);
 
-      if (m.stage !== 'swiss' && m.next_match_id) {
-        const wId = winnerSlot === 'A' ? m.player_a_user_id : m.player_b_user_id;
-        const wName = winnerSlot === 'A' ? m.player_a_name : m.player_b_name;
-        const { data: next } = await supabase.from('matches').update(
-          m.next_slot === 'A' ? { player_a_user_id: wId, player_a_name: wName } : { player_b_user_id: wId, player_b_name: wName }
-        ).eq('id', m.next_match_id).select('*').single();
-        if (next && next.player_a_user_id && next.player_b_user_id && next.status === 'pending_opponent') {
-          await supabase.from('matches').update({ status: 'waiting_decks', deadline_at: defaultDeadline() }).eq('id', next.id);
+      if (m.stage !== 'swiss') {
+        const lSlot: 'A' | 'B' = winnerSlot === 'A' ? 'B' : 'A';
+        if (m.next_match_id) {
+          const wId = winnerSlot === 'A' ? m.player_a_user_id : m.player_b_user_id;
+          const wName = winnerSlot === 'A' ? m.player_a_name : m.player_b_name;
+          const { data: next } = await supabase.from('matches').update(
+            m.next_slot === 'A' ? { player_a_user_id: wId, player_a_name: wName } : { player_b_user_id: wId, player_b_name: wName }
+          ).eq('id', m.next_match_id).select('*').single();
+          if (next && next.player_a_user_id && next.player_b_user_id && next.status === 'pending_opponent') {
+            await supabase.from('matches').update({ status: 'waiting_decks', deadline_at: defaultDeadline() }).eq('id', next.id);
+          }
+        }
+        if (m.loser_next_match_id) {
+          const lId = lSlot === 'A' ? m.player_a_user_id : m.player_b_user_id;
+          const lName = lSlot === 'A' ? m.player_a_name : m.player_b_name;
+          const { data: third } = await supabase.from('matches').update(
+            m.loser_next_slot === 'A' ? { player_a_user_id: lId, player_a_name: lName } : { player_b_user_id: lId, player_b_name: lName }
+          ).eq('id', m.loser_next_match_id).select('*').single();
+          if (third && third.player_a_user_id && third.player_b_user_id && third.status === 'pending_opponent') {
+            await supabase.from('matches').update({ status: 'waiting_decks', deadline_at: defaultDeadline() }).eq('id', third.id);
+          }
         }
       }
       return jsonResponse({ ok: true });

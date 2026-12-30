@@ -48,6 +48,13 @@ CREATE TABLE IF NOT EXISTS public.tournaments (
   edition text NOT NULL DEFAULT '',
   description text NOT NULL DEFAULT '',
   max_entries_per_player integer NOT NULL DEFAULT 1 CHECK (max_entries_per_player BETWEEN 1 AND 4),
+  prize_1_cash numeric(10, 2) NOT NULL DEFAULT 0,
+  prize_1_extra text NOT NULL DEFAULT '',
+  prize_2_cash numeric(10, 2) NOT NULL DEFAULT 0,
+  prize_2_extra text NOT NULL DEFAULT '',
+  prize_3_cash numeric(10, 2) NOT NULL DEFAULT 0,
+  prize_3_extra text NOT NULL DEFAULT '',
+  has_third_place boolean NOT NULL DEFAULT false,
   starts_at timestamptz,
   entry_fee numeric(10, 2) NOT NULL DEFAULT 0,
   max_players integer NOT NULL DEFAULT 32 CHECK (max_players BETWEEN 2 AND 64),
@@ -72,7 +79,8 @@ CREATE TABLE IF NOT EXISTS public.tournaments (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_tournament ON public.tournaments (is_active) WHERE is_active = true;
+-- Permite múltiplos torneios ativos simultâneos (limite controlado pela Edge Function admin-action)
+DROP INDEX IF EXISTS public.idx_one_active_tournament;
 
 -- 4. INSCRIÇÕES E COMPROVANTES PIX
 CREATE TABLE IF NOT EXISTS public.tournament_registrations (
@@ -123,6 +131,8 @@ CREATE TABLE IF NOT EXISTS public.matches (
   player_b_name text NOT NULL DEFAULT 'A definir',
   next_match_id uuid REFERENCES public.matches(id) ON DELETE SET NULL,
   next_slot text CHECK (next_slot IN ('A', 'B')),
+  loser_next_match_id uuid REFERENCES public.matches(id) ON DELETE SET NULL,
+  loser_next_slot text CHECK (loser_next_slot IN ('A', 'B')),
   status text NOT NULL DEFAULT 'pending_opponent'
     CHECK (status IN (
       'pending',

@@ -19,6 +19,7 @@ export default function App() {
   const [view, setView] = useState<View>('home');
   const [historyInitialTab, setHistoryInitialTab] = useState<'tournaments' | 'ranking'>('tournaments');
   const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
+  const [selectedTournamentId, setSelectedTournamentId] = useState<string | null>(null);
 
   const [currentUser, setCurrentUser] = useState<Profile | null>(null);
   const [showAuth, setShowAuth] = useState(false);
@@ -59,28 +60,43 @@ export default function App() {
     setAllMatches((mData || []) as MatchRow[]);
     setPublicProfiles((pData || []) as Profile[]);
 
-    const active = tList.find((t) => t.is_active) || null;
-    if (active) {
-      const { data: cnt } = await supabase
-        .from('public_registration_counts')
-        .select('approved_count, pending_count')
-        .eq('tournament_id', active.id)
-        .maybeSingle();
-      setApprovedCount(Number(cnt?.approved_count || 0));
-      setPendingCount(Number(cnt?.pending_count || 0));
-      const { data: ap } = await supabase
-        .from('public_approved_players')
-        .select('user_id, nickname, entry_number')
-        .eq('tournament_id', active.id);
-      setApprovedPlayers((ap || []) as { user_id: string; nickname: string; entry_number: number }[]);
-    } else {
+    const actives = tList.filter((t) => t.is_active);
+    setSelectedTournamentId((prev) =>
+      prev && actives.some((t) => t.id === prev) ? prev : actives[0]?.id || null
+    );
+  }, []);
+
+  const activeTournaments = useMemo(() => tournaments.filter((t) => t.is_active), [tournaments]);
+  const activeTournament = useMemo(
+    () =>
+      activeTournaments.find((t) => t.id === selectedTournamentId) ||
+      activeTournaments[0] ||
+      null,
+    [activeTournaments, selectedTournamentId]
+  );
+
+  const loadTournamentMeta = useCallback(async () => {
+    if (!activeTournament) {
       setApprovedCount(0);
       setPendingCount(0);
       setApprovedPlayers([]);
+      return;
     }
-  }, []);
-
-  const activeTournament = useMemo(() => tournaments.find((t) => t.is_active) || null, [tournaments]);
+    const [{ data: cnt }, { data: ap }] = await Promise.all([
+      supabase
+        .from('public_registration_counts')
+        .select('approved_count, pending_count')
+        .eq('tournament_id', activeTournament.id)
+        .maybeSingle(),
+      supabase
+        .from('public_approved_players')
+        .select('user_id, nickname, entry_number')
+        .eq('tournament_id', activeTournament.id),
+    ]);
+    setApprovedCount(Number(cnt?.approved_count || 0));
+    setPendingCount(Number(cnt?.pending_count || 0));
+    setApprovedPlayers((ap || []) as { user_id: string; nickname: string; entry_number: number }[]);
+  }, [activeTournament]);
 
   const loadMyReg = useCallback(async () => {
     if (!currentUser || !activeTournament) {
@@ -107,8 +123,9 @@ export default function App() {
   }, [loadSessionProfile, loadPublicData]);
 
   useEffect(() => {
+    loadTournamentMeta();
     loadMyReg();
-  }, [loadMyReg]);
+  }, [loadTournamentMeta, loadMyReg]);
 
   const activeMatches = useMemo(
     () => (activeTournament ? allMatches.filter((m) => m.tournament_id === activeTournament.id) : []),
@@ -215,6 +232,34 @@ export default function App() {
         </div>
       </header>
 
+      {/* SELETOR DE TORNEIOS ATIVOS (aparece quando houver 2+ ativos) */}
+      {activeTournaments.length > 1 && view !== 'room' && view !== 'history' && (
+        <div className="mx-auto max-w-6xl px-4 pt-4">
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-obsidian-700 bg-obsidian-900/90 p-2">
+            <span className="px-2 text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+              Torneios Ativos:
+            </span>
+            {activeTournaments.map((t) => {
+              const selected = activeTournament?.id === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSelectedTournamentId(t.id)}
+                  className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                    selected
+                      ? 'bg-loki-500 text-obsidian-950'
+                      : 'border border-obsidian-600 bg-obsidian-950 text-zinc-300 hover:border-loki-500/50 hover:text-white'
+                  }`}
+                >
+                  {t.name} {t.edition}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* CONTEÚDO PRINCIPAL */}
       <main className="mx-auto max-w-6xl px-4 py-6">
         {view === 'home' && (
@@ -234,7 +279,7 @@ export default function App() {
             onOpenRoom={handleOpenRoom}
             onGoTournament={() => setView('tournament')}
             onGoRanking={() => { setHistoryInitialTab('ranking'); setView('history'); }}
-            onRefresh={() => { loadPublicData(); loadMyReg(); }}
+            onRefresh={() => { loadPublicData(); loadTournamentMeta(); loadMyReg(); }}
           />
         )}
 

@@ -7,27 +7,30 @@ function defaultDeadline(): string {
 }
 
 async function advanceKnockoutWinner(supabase: any, match: any, winnerSlot: 'A' | 'B') {
-  if (!match.next_match_id) return;
-  const winnerUserId = winnerSlot === 'A' ? match.player_a_user_id : match.player_b_user_id;
-  const winnerName = winnerSlot === 'A' ? match.player_a_name : match.player_b_name;
+  const loserSlot: 'A' | 'B' = winnerSlot === 'A' ? 'B' : 'A';
+  const sendToMatch = async (targetId: string | null, targetSlot: 'A' | 'B' | null, uId: string | null, uName: string) => {
+    if (!targetId || !targetSlot) return;
+    const fields = targetSlot === 'A'
+      ? { player_a_user_id: uId, player_a_name: uName }
+      : { player_b_user_id: uId, player_b_name: uName };
+    const { data: nextMatch } = await supabase.from('matches').update(fields).eq('id', targetId).select('*').single();
+    if (nextMatch && nextMatch.player_a_user_id && nextMatch.player_b_user_id && nextMatch.status === 'pending_opponent') {
+      await supabase.from('matches').update({ status: 'waiting_decks', deadline_at: defaultDeadline() }).eq('id', nextMatch.id);
+    }
+  };
 
-  const updateFields = match.next_slot === 'A'
-    ? { player_a_user_id: winnerUserId, player_a_name: winnerName }
-    : { player_b_user_id: winnerUserId, player_b_name: winnerName };
-
-  const { data: nextMatch } = await supabase
-    .from('matches')
-    .update(updateFields)
-    .eq('id', match.next_match_id)
-    .select('*')
-    .single();
-
-  if (nextMatch && nextMatch.player_a_user_id && nextMatch.player_b_user_id && nextMatch.status === 'pending_opponent') {
-    await supabase.from('matches').update({
-      status: 'waiting_decks',
-      deadline_at: defaultDeadline(),
-    }).eq('id', nextMatch.id);
-  }
+  await sendToMatch(
+    match.next_match_id,
+    match.next_slot,
+    winnerSlot === 'A' ? match.player_a_user_id : match.player_b_user_id,
+    winnerSlot === 'A' ? match.player_a_name : match.player_b_name
+  );
+  await sendToMatch(
+    match.loser_next_match_id,
+    match.loser_next_slot,
+    loserSlot === 'A' ? match.player_a_user_id : match.player_b_user_id,
+    loserSlot === 'A' ? match.player_a_name : match.player_b_name
+  );
 }
 
 serve(async (req) => {

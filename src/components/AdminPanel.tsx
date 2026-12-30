@@ -401,9 +401,9 @@ export default function AdminPanel({
           <h2 className="flex items-center gap-2 font-display text-base font-bold text-white">
             <PlusCircle className="h-4 w-4 text-loki-400" /> Criar Novo Torneio
           </h2>
-          {activeTournament && (
+          {allTournaments.filter((t) => t.is_active).length >= 3 && (
             <p className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-3 text-xs text-amber-200">
-              Já existe um torneio ativo. Encerre ou cancele ele na aba <strong>Torneios</strong> antes de criar outro.
+              Limite de 3 torneios ativos simultâneos atingido. Encerre ou cancele um na aba <strong>Torneios</strong> antes de criar outro.
             </p>
           )}
 
@@ -562,7 +562,7 @@ export default function AdminPanel({
 
           <button
             type="submit"
-            disabled={busy || Boolean(activeTournament)}
+            disabled={busy || allTournaments.filter((t) => t.is_active).length >= 3}
             className="w-full rounded-xl bg-loki-500 py-3 text-sm font-bold text-obsidian-950 hover:bg-loki-400 disabled:opacity-50"
           >
             Criar Torneio (Inscrições Abertas)
