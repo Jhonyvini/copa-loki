@@ -283,10 +283,10 @@ export default function HistoryView({
                   onClick={() => {
                     setScoreA(p.a);
                     setScoreB(p.b);
-                    setIsDraw(Boolean(p.draw));
+                    setIsDraw(false);
                   }}
                   className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
-                    scoreA === p.a && scoreB === p.b && isDraw === Boolean(p.draw)
+                    scoreA === p.a && scoreB === p.b && !isDraw
                       ? 'bg-loki-500 text-obsidian-950'
                       : 'bg-obsidian-950 text-zinc-300 border border-obsidian-600'
                   }`}
