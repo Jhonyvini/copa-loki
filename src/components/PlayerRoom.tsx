@@ -47,7 +47,6 @@ const SCORE_PRESETS = [
   { label: '0-2', a: 0, b: 2 },
   { label: '1-2', a: 1, b: 2 },
   { label: '0-1', a: 0, b: 1 },
-  { label: 'Empate', a: 1, b: 1, draw: true },
 ];
 
 export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshParent }: Props) {

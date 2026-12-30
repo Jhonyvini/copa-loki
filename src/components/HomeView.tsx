@@ -231,6 +231,39 @@ export default function HomeView({
               )}
             </div>
 
+            {(() => {
+              const prizes = [
+                { place: '1º Lugar', cash: Number(activeTournament.prize_1_cash || 0), extra: activeTournament.prize_1_extra || '', color: 'border-rune-gold/50 bg-rune-gold/10 text-rune-gold' },
+                { place: '2º Lugar', cash: Number(activeTournament.prize_2_cash || 0), extra: activeTournament.prize_2_extra || '', color: 'border-zinc-400/40 bg-zinc-400/10 text-zinc-200' },
+                { place: '3º Lugar', cash: Number(activeTournament.prize_3_cash || 0), extra: activeTournament.prize_3_extra || '', color: 'border-amber-600/40 bg-amber-700/15 text-amber-300' },
+              ].filter((p) => p.cash > 0 || p.extra.trim().length > 0);
+              return prizes.length > 0 ? (
+                <div className="mt-5">
+                  <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-rune-gold">
+                    <Trophy className="h-3.5 w-3.5" /> Premiação
+                  </div>
+                  <div className={`grid gap-2.5 ${prizes.length === 1 ? 'grid-cols-1' : prizes.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
+                    {prizes.map((p) => (
+                      <div key={p.place} className={`rounded-2xl border p-3.5 ${p.color}`}>
+                        <div className="text-[11px] font-bold uppercase tracking-wider opacity-90">{p.place}</div>
+                        <div className="mt-1 font-display text-base font-bold text-white">
+                          {p.cash > 0 && <span>{formatBRL(p.cash)}</span>}
+                          {p.cash > 0 && p.extra.trim() && <span className="mx-1 text-zinc-400">+</span>}
+                          {p.extra.trim() && <span className="text-sm font-semibold">{p.extra.trim()}</span>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null;
+            })()}
+
+            {activeTournament.has_third_place && (
+              <div className="mt-3 text-xs font-semibold text-loki-300">
+                • Com disputa de 3º lugar entre os perdedores das semifinais.
+              </div>
+            )}
+
             {activeTournament.description && (
               <div className="mt-4 rounded-2xl border border-obsidian-700 bg-obsidian-950/75 p-4">
                 <RichText text={activeTournament.description} />

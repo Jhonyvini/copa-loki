@@ -219,7 +219,7 @@ export default function TournamentView({ tournament, matches, approvedPlayers = 
           <section className="rune-card rounded-2xl p-5">
             <h2 className="font-display text-lg font-bold text-white">Classificação — Modo Suíço</h2>
             <p className="mt-0.5 text-[11px] text-zinc-400">
-              Vitória 3 pts • Empate 1 pt • Desempate: 1º Buchholz, 2º Saldo de Cubos, 3º Confronto Direto
+              Vitória 3 pts • Sem empate (Conquista) • Desempate: 1º Buchholz, 2º Saldo de Cubos, 3º Confronto Direto
             </p>
             <div className="mt-4 overflow-x-auto">
               <table className="w-full text-left text-xs">

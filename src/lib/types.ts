@@ -14,6 +14,13 @@ export interface Tournament {
   edition: string;
   description?: string;
   max_entries_per_player?: number;
+  prize_1_cash?: number;
+  prize_1_extra?: string;
+  prize_2_cash?: number;
+  prize_2_extra?: string;
+  prize_3_cash?: number;
+  prize_3_extra?: string;
+  has_third_place?: boolean;
   starts_at: string | null;
   entry_fee: number;
   max_players: number;

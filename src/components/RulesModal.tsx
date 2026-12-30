@@ -61,7 +61,7 @@ export default function RulesModal({ onClose }: Props) {
               <Trophy className="h-4 w-4" /> Modo Suíço & Desempate
             </h3>
             <p className="mt-1 text-zinc-300">
-              Ninguém é eliminado durante as rodadas suíças. Vitória vale <strong>3 pts</strong>, empate <strong>1 pt</strong>, derrota <strong>0</strong>.
+              Ninguém é eliminado durante as rodadas suíças. No sistema Conquista do Marvel Snap não existe empate — alguém sempre vence. Vitória vale <strong>3 pts</strong> e derrota <strong>0</strong>.
               Desempate: 1º Buchholz (soma dos pontos dos adversários), 2º Saldo de Cubos, 3º Confronto Direto.
             </p>
           </div>
@@ -72,7 +72,7 @@ export default function RulesModal({ onClose }: Props) {
             </h3>
             <p className="mt-1 text-zinc-300">
               Em torneios Mata-Mata que liberam mais de 1 inscrição, o sistema separa suas vagas em lados opostos da chave.
-              Se elas se encontrarem na final, você escolhe diretamente qual vaga avança.
+              Se elas se encontrarem em qualquer fase, você escolhe diretamente qual vaga avança.
             </p>
           </div>
         </div>

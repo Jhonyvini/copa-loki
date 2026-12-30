@@ -43,6 +43,13 @@ export default function AdminPanel({
   const [edition, setEdition] = useState('');
   const [description, setDescription] = useState('');
   const [maxEntriesPerPlayer, setMaxEntriesPerPlayer] = useState(1);
+  const [prize1Cash, setPrize1Cash] = useState(0);
+  const [prize1Extra, setPrize1Extra] = useState('');
+  const [prize2Cash, setPrize2Cash] = useState(0);
+  const [prize2Extra, setPrize2Extra] = useState('');
+  const [prize3Cash, setPrize3Cash] = useState(0);
+  const [prize3Extra, setPrize3Extra] = useState('');
+  const [hasThirdPlace, setHasThirdPlace] = useState(false);
   const [startsAt, setStartsAt] = useState('');
   const [entryFee, setEntryFee] = useState(10);
   const [maxPlayers, setMaxPlayers] = useState(16);
@@ -71,6 +78,10 @@ export default function AdminPanel({
   const [etMaxPlayers, setEtMaxPlayers] = useState(16);
   const [etMaxEntries, setEtMaxEntries] = useState(1);
   const [etDesc, setEtDesc] = useState('');
+  const [etP1C, setEtP1C] = useState(0); const [etP1E, setEtP1E] = useState('');
+  const [etP2C, setEtP2C] = useState(0); const [etP2E, setEtP2E] = useState('');
+  const [etP3C, setEtP3C] = useState(0); const [etP3E, setEtP3E] = useState('');
+  const [etThird, setEtThird] = useState(false);
 
   const loadRegs = useCallback(async () => {
     if (!activeTournament) { setRegs([]); return; }
@@ -111,6 +122,7 @@ export default function AdminPanel({
         edition,
         description,
         maxEntriesPerPlayer: format === 'single_elim' ? maxEntriesPerPlayer : 1,
+        prize1Cash, prize1Extra, prize2Cash, prize2Extra, prize3Cash, prize3Extra, hasThirdPlace,
         startsAt: startsAt || null,
         entryFee,
         maxPlayers,
@@ -297,6 +309,10 @@ export default function AdminPanel({
     setEtMaxPlayers(Number(t.max_players || 16));
     setEtMaxEntries(Number(t.max_entries_per_player || 1));
     setEtDesc(t.description || '');
+    setEtP1C(Number(t.prize_1_cash || 0)); setEtP1E(t.prize_1_extra || '');
+    setEtP2C(Number(t.prize_2_cash || 0)); setEtP2E(t.prize_2_extra || '');
+    setEtP3C(Number(t.prize_3_cash || 0)); setEtP3E(t.prize_3_extra || '');
+    setEtThird(Boolean(t.has_third_place));
   };
 
   const handleSaveTournament = async (e: React.FormEvent) => {
@@ -314,6 +330,10 @@ export default function AdminPanel({
         maxPlayers: etMaxPlayers,
         maxEntriesPerPlayer: editTournament.format === 'single_elim' ? etMaxEntries : 1,
         description: etDesc,
+        prize1Cash: etP1C, prize1Extra: etP1E,
+        prize2Cash: etP2C, prize2Extra: etP2E,
+        prize3Cash: etP3C, prize3Extra: etP3E,
+        hasThirdPlace: etThird,
       });
       flash('Torneio atualizado!');
       setEditTournament(null);
@@ -485,9 +505,34 @@ export default function AdminPanel({
             </div>
           )}
 
+          <div className="space-y-3 rounded-xl border border-rune-gold/30 bg-obsidian-950/70 p-4">
+            <div className="text-xs font-bold uppercase tracking-wider text-rune-gold">Premiação (dinheiro + extra)</div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-bold text-rune-gold">1º Lugar</span>
+                <input type="number" min={0} step="0.01" value={prize1Cash} onChange={(e) => setPrize1Cash(Number(e.target.value))} placeholder="R$ (ex: 50)" className="w-full rounded-lg border border-obsidian-600 bg-obsidian-900 px-2.5 py-1.5 text-xs text-white" />
+                <input type="text" value={prize1Extra} onChange={(e) => setPrize1Extra(e.target.value)} placeholder="Extra (ex: Troféu)" className="w-full rounded-lg border border-obsidian-600 bg-obsidian-900 px-2.5 py-1.5 text-xs text-white" />
+              </div>
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-bold text-zinc-200">2º Lugar</span>
+                <input type="number" min={0} step="0.01" value={prize2Cash} onChange={(e) => setPrize2Cash(Number(e.target.value))} placeholder="R$ (ex: 25)" className="w-full rounded-lg border border-obsidian-600 bg-obsidian-900 px-2.5 py-1.5 text-xs text-white" />
+                <input type="text" value={prize2Extra} onChange={(e) => setPrize2Extra(e.target.value)} placeholder="Extra (ex: Medalha)" className="w-full rounded-lg border border-obsidian-600 bg-obsidian-900 px-2.5 py-1.5 text-xs text-white" />
+              </div>
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-bold text-amber-300">3º Lugar</span>
+                <input type="number" min={0} step="0.01" value={prize3Cash} onChange={(e) => setPrize3Cash(Number(e.target.value))} placeholder="R$ (ex: 10)" className="w-full rounded-lg border border-obsidian-600 bg-obsidian-900 px-2.5 py-1.5 text-xs text-white" />
+                <input type="text" value={prize3Extra} onChange={(e) => setPrize3Extra(e.target.value)} placeholder="Extra (opcional)" className="w-full rounded-lg border border-obsidian-600 bg-obsidian-900 px-2.5 py-1.5 text-xs text-white" />
+              </div>
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs text-zinc-200">
+              <input type="checkbox" checked={hasThirdPlace} onChange={(e) => setHasThirdPlace(e.target.checked)} className="h-4 w-4 accent-loki-500" />
+              Disputar 3º lugar (os perdedores das semifinais se enfrentam)
+            </label>
+          </div>
+
           <div>
             <label className="mb-1 block text-xs text-zinc-300">
-              Descrição do torneio <span className="text-zinc-500">(regras, premiação e links)</span>
+              Descrição do torneio <span className="text-zinc-500">(regras e links)</span>
             </label>
             <textarea
               rows={3}
@@ -775,8 +820,26 @@ export default function AdminPanel({
                   </select>
                 </div>
               )}
+              <div className="space-y-2 rounded-xl border border-rune-gold/30 bg-obsidian-950 p-3">
+                <div className="text-[11px] font-bold text-rune-gold">Premiação (R$ + Extra)</div>
+                {[
+                  { label: '1º Lugar', c: etP1C, sc: setEtP1C, e: etP1E, se: setEtP1E },
+                  { label: '2º Lugar', c: etP2C, sc: setEtP2C, e: etP2E, se: setEtP2E },
+                  { label: '3º Lugar', c: etP3C, sc: setEtP3C, e: etP3E, se: setEtP3E },
+                ].map((row) => (
+                  <div key={row.label} className="grid grid-cols-3 gap-2 items-center">
+                    <span className="text-[11px] text-zinc-300">{row.label}</span>
+                    <input type="number" min={0} step="0.01" value={row.c} onChange={(ev) => row.sc(Number(ev.target.value))} placeholder="R$" className="rounded-lg border border-obsidian-600 bg-obsidian-900 px-2 py-1 text-xs text-white" />
+                    <input type="text" value={row.e} onChange={(ev) => row.se(ev.target.value)} placeholder="Extra" className="rounded-lg border border-obsidian-600 bg-obsidian-900 px-2 py-1 text-xs text-white" />
+                  </div>
+                ))}
+                <label className="flex cursor-pointer items-center gap-2 pt-1 text-[11px] text-zinc-200">
+                  <input type="checkbox" checked={etThird} onChange={(ev) => setEtThird(ev.target.checked)} className="h-3.5 w-3.5 accent-loki-500" />
+                  Disputar 3º lugar
+                </label>
+              </div>
               <div>
-                <label className="mb-1 block text-xs text-zinc-300">Descrição (regras, premiação e links)</label>
+                <label className="mb-1 block text-xs text-zinc-300">Descrição (regras e links)</label>
                 <textarea rows={3} value={etDesc} onChange={(e) => setEtDesc(e.target.value)} className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white" />
               </div>
               <button type="submit" disabled={busy} className="w-full rounded-xl bg-loki-500 py-2.5 text-sm font-bold text-obsidian-950">
