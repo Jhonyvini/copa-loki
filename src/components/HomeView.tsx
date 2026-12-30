@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Calendar, Check, Copy, Layers, ShieldCheck, Swords, Trophy, Upload, Users, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Calendar, Check, Copy, FileText, Layers, ShieldCheck, Swords, Trophy, Upload, Users, X } from 'lucide-react';
 import { callFn, formatBRL, formatDateTime, PIX_CPF } from '../lib/supabase';
 import { computeSwissStandingsClient } from '../lib/stats';
 import { RichText } from './RichText';
@@ -45,7 +45,18 @@ export default function HomeView({
   const [showPixModal, setShowPixModal] = useState(false);
   const [copied, setCopied] = useState(false);
   const [file, setFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [quantity, setQuantity] = useState(1);
+
+  useEffect(() => {
+    if (!file || !file.type.startsWith('image/')) {
+      setPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -542,7 +553,7 @@ export default function HomeView({
       {/* MODAL DE INSCRIÇÃO PIX */}
       {showPixModal && activeTournament && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          <div className="rune-card relative w-full max-w-md rounded-2xl p-6">
+          <div className="rune-card relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl p-6">
             <button
               onClick={() => setShowPixModal(false)}
               className="absolute right-4 top-4 rounded-lg p-1.5 text-zinc-400 hover:bg-obsidian-700 hover:text-white"
@@ -611,11 +622,47 @@ export default function HomeView({
                 <label className="mb-1.5 block text-xs font-semibold text-zinc-300">
                   Comprovante de pagamento (imagem ou PDF)
                 </label>
-                <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-obsidian-600 bg-obsidian-950/70 px-4 py-5 text-center transition hover:border-loki-500/60">
-                  <Upload className="h-6 w-6 text-loki-400" />
-                  <span className="mt-2 text-xs text-zinc-300">
-                    {file ? file.name : 'Toque para selecionar o comprovante (máx. 5 MB)'}
-                  </span>
+                <label
+                  className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-4 text-center transition ${
+                    file
+                      ? 'border-loki-500 bg-loki-500/10'
+                      : 'border-obsidian-600 bg-obsidian-950/70 hover:border-loki-500/60'
+                  }`}
+                >
+                  {file ? (
+                    <div className="w-full space-y-2.5">
+                      <div className="inline-flex items-center gap-1.5 rounded-full bg-loki-500/20 px-3 py-1 text-[11px] font-bold text-loki-400">
+                        <Check className="h-3.5 w-3.5" /> Comprovante anexado!
+                      </div>
+                      {previewUrl ? (
+                        <div className="flex justify-center overflow-hidden rounded-xl border border-loki-500/40 bg-black/50 p-1.5">
+                          <img
+                            src={previewUrl}
+                            alt="Prévia do comprovante"
+                            className="max-h-56 w-auto rounded-lg object-contain"
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-center gap-2 rounded-xl border border-loki-500/30 bg-obsidian-950 px-3 py-3 text-xs text-zinc-200">
+                          <FileText className="h-5 w-5 text-loki-400" />
+                          <span className="truncate font-semibold">{file.name}</span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-300">
+                        <span className="truncate">
+                          {file.name} ({(file.size / 1024).toFixed(0)} KB)
+                        </span>
+                        <span className="shrink-0 font-bold text-loki-400 underline">Trocar</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <Upload className="h-6 w-6 text-loki-400" />
+                      <span className="mt-2 text-xs text-zinc-300">
+                        Toque para selecionar o comprovante (máx. 5 MB)
+                      </span>
+                    </>
+                  )}
                   <input
                     type="file"
                     accept="image/jpeg,image/png,image/webp,application/pdf"
