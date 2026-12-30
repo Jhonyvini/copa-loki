@@ -1,17 +1,13 @@
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
-import {
-  corsHeaders,
-  getBaseName,
-  isSecondEntryName,
-  jsonResponse,
-  randomPin,
-  randomRoomCode,
-  sha256Hex,
-  shuffle,
-} from '../_shared/crypto.ts';
+import { corsHeaders, jsonResponse, shuffle } from '../_shared/crypto.ts';
+import { computeSwissStandings, generateSwissPairings, recommendedSwissRounds } from '../_shared/swiss.ts';
 
-function roundLabel(idx: number, total: number): string {
+function defaultDeadline(): string {
+  return new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+}
+
+function knockoutLabel(idx: number, total: number): string {
   const rem = total - idx;
   if (rem === 1) return 'Final';
   if (rem === 2) return 'Semifinal';
@@ -21,13 +17,118 @@ function roundLabel(idx: number, total: number): string {
   return `Rodada ${idx + 1}`;
 }
 
-async function cleanupImages(supabase: any, matchId: string) {
-  const { data: decks } = await supabase.from('deck_submissions').select('storage_path').eq('match_id', matchId);
-  const paths = (decks || []).map((d: any) => d.storage_path).filter(Boolean);
-  if (paths.length) await supabase.storage.from('deck-images').remove(paths);
-  const now = new Date().toISOString();
-  await supabase.from('deck_submissions').update({ storage_path: null, cleaned_at: now }).eq('match_id', matchId);
-  await supabase.from('matches').update({ images_cleanup_status: 'cleaned', images_cleaned_at: now }).eq('id', matchId);
+async function cleanupTournamentImages(supabase: any, tournamentId: string) {
+  const { data: ms } = await supabase.from('matches').select('id').eq('tournament_id', tournamentId);
+  const matchIds = (ms || []).map((m: any) => m.id);
+  if (matchIds.length) {
+    const [{ data: decks }, { data: rounds }] = await Promise.all([
+      supabase.from('match_decks').select('storage_path').in('match_id', matchIds),
+      supabase.from('game_rounds').select('proof_storage_path').in('match_id', matchIds),
+    ]);
+    const paths = [
+      ...(decks || []).map((d: any) => d.storage_path).filter(Boolean),
+      ...(rounds || []).map((r: any) => r.proof_storage_path).filter(Boolean),
+    ];
+    if (paths.length) await supabase.storage.from('deck-images').remove(paths);
+    const now = new Date().toISOString();
+    await supabase.from('match_decks').update({ storage_path: null, cleaned_at: now }).in('match_id', matchIds);
+    await supabase.from('game_rounds').update({ proof_storage_path: null }).in('match_id', matchIds);
+    await supabase.from('matches').update({ images_cleanup_status: 'cleaned', images_cleaned_at: now }).in('id', matchIds);
+  }
+}
+
+async function createKnockoutBracket(
+  supabase: any,
+  tournamentId: string,
+  seededPlayers: { user_id: string; nickname: string }[],
+  stage: 'knockout' | 'playoff',
+  startMatchNum = 1
+) {
+  let size = 2;
+  while (size < seededPlayers.length) size *= 2;
+  const totalRounds = Math.log2(size);
+  const slots: ({ user_id: string; nickname: string } | null)[] = [];
+  for (let i = 0; i < size; i++) slots.push(seededPlayers[i] || null);
+
+  // Para Top 4 e Top 8: #1 vs #último, #2 vs #penúltimo...
+  if (stage === 'playoff' && seededPlayers.length === 4) {
+    slots[0] = seededPlayers[0]; slots[1] = seededPlayers[3];
+    slots[2] = seededPlayers[1]; slots[3] = seededPlayers[2];
+  } else if (stage === 'playoff' && seededPlayers.length === 8) {
+    slots[0] = seededPlayers[0]; slots[1] = seededPlayers[7];
+    slots[2] = seededPlayers[3]; slots[3] = seededPlayers[4];
+    slots[4] = seededPlayers[1]; slots[5] = seededPlayers[6];
+    slots[6] = seededPlayers[2]; slots[7] = seededPlayers[5];
+  }
+
+  const roundsCreated: any[][] = [];
+  let matchNum = startMatchNum;
+
+  for (let r = totalRounds - 1; r >= 0; r--) {
+    const count = size / Math.pow(2, r + 1);
+    const rowInserts = [];
+    for (let p = 0; p < count; p++) {
+      const isR0 = r === 0;
+      const pA = isR0 ? slots[p * 2] : null;
+      const pB = isR0 ? slots[p * 2 + 1] : null;
+      const hasBoth = Boolean(pA && pB);
+      rowInserts.push({
+        tournament_id: tournamentId,
+        match_number: matchNum++,
+        stage,
+        round_idx: r,
+        round_label: stage === 'playoff' ? `Playoff • ${knockoutLabel(r, totalRounds)}` : knockoutLabel(r, totalRounds),
+        bracket_pos: p,
+        player_a_user_id: pA?.user_id || null,
+        player_b_user_id: pB?.user_id || null,
+        player_a_name: isR0 ? (pA?.nickname || 'BYE') : 'A definir',
+        player_b_name: isR0 ? (pB?.nickname || 'BYE') : 'A definir',
+        deadline_at: hasBoth ? defaultDeadline() : null,
+        status: hasBoth ? 'waiting_decks' : 'pending_opponent',
+      });
+    }
+    const { data: inserted, error } = await supabase.from('matches').insert(rowInserts).select('*').order('bracket_pos');
+    if (error || !inserted) throw new Error(error?.message || 'Erro ao criar partidas.');
+    roundsCreated[r] = inserted;
+  }
+
+  for (let r = 0; r < totalRounds - 1; r++) {
+    for (let p = 0; p < roundsCreated[r].length; p++) {
+      const cur = roundsCreated[r][p];
+      const nxt = roundsCreated[r + 1][Math.floor(p / 2)];
+      await supabase.from('matches').update({ next_match_id: nxt.id, next_slot: p % 2 === 0 ? 'A' : 'B' }).eq('id', cur.id);
+    }
+  }
+
+  // Avança BYEs da 1ª rodada
+  const { data: r0 } = await supabase.from('matches').select('*').eq('tournament_id', tournamentId).eq('stage', stage).eq('round_idx', 0);
+  for (const m of r0 || []) {
+    if (m.player_a_name === 'BYE' && m.player_b_user_id && m.next_match_id) {
+      await supabase.from('matches').update({ status: 'bye', is_bye: true, winner_slot: 'B', score_a: 0, score_b: 2 }).eq('id', m.id);
+      await supabase.from('matches').update(
+        m.next_slot === 'A'
+          ? { player_a_user_id: m.player_b_user_id, player_a_name: m.player_b_name }
+          : { player_b_user_id: m.player_b_user_id, player_b_name: m.player_b_name }
+      ).eq('id', m.next_match_id);
+    } else if (m.player_b_name === 'BYE' && m.player_a_user_id && m.next_match_id) {
+      await supabase.from('matches').update({ status: 'bye', is_bye: true, winner_slot: 'A', score_a: 2, score_b: 0 }).eq('id', m.id);
+      await supabase.from('matches').update(
+        m.next_slot === 'A'
+          ? { player_a_user_id: m.player_a_user_id, player_a_name: m.player_a_name }
+          : { player_b_user_id: m.player_a_user_id, player_b_name: m.player_a_name }
+      ).eq('id', m.next_match_id);
+    }
+  }
+
+  // Libera partidas da 2ª rodada que receberam dois BYEs
+  const { data: r1 } = await supabase.from('matches').select('*').eq('tournament_id', tournamentId).eq('stage', stage).eq('round_idx', 1);
+  for (const m of r1 || []) {
+    if (m.player_a_user_id && m.player_b_user_id && m.status === 'pending_opponent') {
+      await supabase.from('matches').update({ status: 'waiting_decks', deadline_at: defaultDeadline() }).eq('id', m.id);
+    }
+  }
+
+  return size;
 }
 
 serve(async (req) => {
@@ -44,253 +145,406 @@ serve(async (req) => {
     if (!user) return jsonResponse({ error: 'Faça login como administrador.' }, 401);
 
     const supabase = createClient(supabaseUrl, serviceKey);
-    const { data: admin } = await supabase.from('admins').select('id, name').eq('user_id', user.id).maybeSingle();
-    if (!admin) return jsonResponse({ error: 'Permissão administrativa negada.' }, 403);
+    const { data: adminProfile } = await supabase.from('profiles').select('user_id, nickname, role').eq('user_id', user.id).maybeSingle();
+    if (!adminProfile || adminProfile.role !== 'admin') {
+      return jsonResponse({ error: 'Permissão administrativa negada.' }, 403);
+    }
 
     const body = await req.json();
     const { action } = body;
 
-    // ------------------------------------------------------------------
-    // CREATE_TOURNAMENT_AND_BRACKET (até 32 inscrições, regra Mano/Mano 2,
-    // prioridade de BYE para 1 inscrição e 1 PIN fixo por inscrição!)
-    // ------------------------------------------------------------------
-    if (action === 'create_tournament_bracket') {
+    // 1. CRIAR TORNEIO (sem digitar nomes — jogadores se inscrevem!)
+    if (action === 'create_tournament') {
       const name = String(body.name || 'Copa Loki').trim();
-      const edition = String(body.edition || 'Nova Edição').trim();
-      const rawNames: string[] = (body.players || []).map((x: string) => String(x || '').trim()).filter(Boolean);
-      const shouldShuffle = Boolean(body.shuffle);
+      const edition = String(body.edition || '').trim();
+      const startsAt = body.startsAt ? new Date(body.startsAt).toISOString() : null;
+      const entryFee = Math.max(0, Number(body.entryFee || 0));
+      const maxPlayers = Math.min(64, Math.max(2, Number(body.maxPlayers || 32)));
+      const format = body.format === 'swiss' ? 'swiss' : 'single_elim';
+      const bestOf = Number(body.bestOf) === 1 ? 1 : 3;
+      const deckCount = [1, 2, 3].includes(Number(body.deckCount)) ? Number(body.deckCount) : 3;
+      const banEnabled = deckCount >= 2 ? Boolean(body.banEnabled) : false;
+      const deckRule = body.deckRule === 'locked' ? 'locked' : 'free';
+      const swissRounds = Number(body.swissRounds) || recommendedSwissRounds(maxPlayers);
+      const swissPlayoffCut = ['none', 'top4', 'top8'].includes(body.swissPlayoffCut) ? body.swissPlayoffCut : 'none';
 
-      if (rawNames.length < 2) return jsonResponse({ error: 'Informe pelo menos 2 jogadores.' }, 400);
-      if (rawNames.length > 32) return jsonResponse({ error: 'Limite máximo: até 32 inscrições.' }, 400);
-
-      let size = 2;
-      while (size < rawNames.length) size *= 2;
-      const totalRounds = Math.log2(size);
-      const numByes = size - rawNames.length;
-
-      // Desativa torneio anterior ativo
-      await supabase.from('tournaments').update({ is_active: false }).eq('is_active', true);
-
-      const { data: tournament, error: tErr } = await supabase
-        .from('tournaments')
-        .insert({
-          name,
-          edition,
-          status: 'in_progress',
-          is_active: true,
-          bracket_size: size,
-          total_rounds: totalRounds,
-          created_by: admin.id,
-        })
-        .select()
-        .single();
-
-      if (tErr || !tournament) return jsonResponse({ error: tErr?.message || 'Erro ao criar torneio.' }, 400);
-
-      // Cria entradas com 1 PIN fixo único por inscrição
-      const usedPins = new Set<string>();
-      const entryRows = [];
-      for (const display of rawNames) {
-        let pin = randomPin();
-        while (usedPins.has(pin)) pin = randomPin();
-        usedPins.add(pin);
-        entryRows.push({
-          tournament_id: tournament.id,
-          display_name: display,
-          base_name: getBaseName(display),
-          is_second_entry: isSecondEntryName(display),
-          pin_hash: await sha256Hex(`${tournament.id}:${pin}`),
-          pin_plain_for_admin: pin,
-        });
+      // Apenas 1 torneio ativo por vez
+      const { data: activeExisting } = await supabase.from('tournaments').select('id, name').eq('is_active', true).maybeSingle();
+      if (activeExisting) {
+        return jsonResponse({ error: `Já existe um torneio ativo ("${activeExisting.name}"). Encerre ou cancele ele antes de criar outro.` }, 409);
       }
 
-      const { data: entries } = await supabase.from('tournament_entries').insert(entryRows).select();
-      const counts: Record<string, number> = {};
-      for (const e of entries!) counts[e.base_name] = (counts[e.base_name] || 0) + 1;
+      const { data: t, error } = await supabase.from('tournaments').insert({
+        name,
+        edition,
+        starts_at: startsAt,
+        entry_fee: entryFee,
+        max_players: maxPlayers,
+        format,
+        best_of: bestOf,
+        deck_count: deckCount,
+        ban_enabled: banEnabled,
+        deck_rule: deckRule,
+        swiss_rounds: swissRounds,
+        swiss_playoff_cut: swissPlayoffCut,
+        phase: 'registration',
+        status: 'open',
+        is_active: true,
+        created_by: user.id,
+      }).select('*').single();
 
-      // Organiza slots da 1ª rodada
-      const ordered: Array<any | 'BYE'> = new Array(size).fill('BYE');
-      if (shouldShuffle) {
-        const singles = shuffle(entries!.filter((e) => counts[e.base_name] === 1));
-        const doubles = shuffle(entries!.filter((e) => counts[e.base_name] >= 2));
-
-        // PRIORIDADE DE BYE PARA QUEM TEM APENAS 1 INSCRIÇÃO
-        const byeWinners: any[] = [];
-        while (byeWinners.length < numByes && singles.length) byeWinners.push(singles.pop());
-        while (byeWinners.length < numByes && doubles.length) byeWinners.push(doubles.pop());
-
-        const matchOrder = shuffle([...Array(size / 2).keys()]);
-        let mIdx = 0;
-        for (const w of byeWinners) {
-          const mi = matchOrder[mIdx++];
-          ordered[mi * 2] = w;
-          ordered[mi * 2 + 1] = 'BYE';
-        }
-
-        // EVITA "Mano" vs "Mano 2" na 1ª rodada
-        const pool = shuffle([...singles, ...doubles]);
-        for (const mi of matchOrder.slice(mIdx)) {
-          const p1 = pool.shift() || 'BYE';
-          let p2Idx = pool.findIndex((c) => c.base_name !== p1.base_name);
-          if (p2Idx === -1) p2Idx = 0;
-          const p2 = pool.length ? pool.splice(p2Idx, 1)[0] : 'BYE';
-          ordered[mi * 2] = p1;
-          ordered[mi * 2 + 1] = p2;
-        }
-      } else {
-        for (let i = 0; i < entries!.length; i++) ordered[i] = entries![i];
-      }
-
-      // Cria confrontos de todas as rodadas
-      const roundsIds: string[][] = [];
-      let matchNumber = 1;
-      for (let r = 0; r < totalRounds; r++) {
-        const cnt = size / Math.pow(2, r + 1);
-        const ids: string[] = [];
-        for (let p = 0; p < cnt; p++) {
-          const slotA = r === 0 ? ordered[p * 2] : null;
-          const slotB = r === 0 ? ordered[p * 2 + 1] : null;
-          const hasBothReal = r === 0 && slotA && slotB && slotA !== 'BYE' && slotB !== 'BYE';
-          const { data: m } = await supabase.from('matches').insert({
-            tournament_id: tournament.id,
-            match_number: matchNumber++,
-            round_idx: r,
-            round_label: roundLabel(r, totalRounds),
-            bracket_pos: p,
-            player_a_entry_id: slotA && slotA !== 'BYE' ? slotA.id : null,
-            player_b_entry_id: slotB && slotB !== 'BYE' ? slotB.id : null,
-            player_a_name: slotA === 'BYE' ? 'BYE' : slotA?.display_name || null,
-            player_b_name: slotB === 'BYE' ? 'BYE' : slotB?.display_name || null,
-            room_code: hasBothReal ? randomRoomCode() : null,
-            status: hasBothReal ? 'waiting_decks' : 'pending',
-          }).select('id').single();
-          ids.push(m!.id);
-        }
-        roundsIds.push(ids);
-      }
-
-      // Conecta próximos confrontos
-      for (let r = 0; r < totalRounds - 1; r++) {
-        for (let p = 0; p < roundsIds[r].length; p++) {
-          await supabase.from('matches').update({
-            next_match_id: roundsIds[r + 1][Math.floor(p / 2)],
-            next_slot: p % 2 === 0 ? 'A' : 'B',
-          }).eq('id', roundsIds[r][p]);
-        }
-      }
-
-      // Avança automaticamente qualquer BYE da 1ª rodada
-      const { data: r0 } = await supabase.from('matches').select('*').eq('tournament_id', tournament.id).eq('round_idx', 0);
-      for (const m of r0 || []) {
-        if (m.player_a_name === 'BYE' && m.player_b_entry_id) {
-          await supabase.from('matches').update({ status: 'bye', winner_slot: 'B', score_a: 0, score_b: 2 }).eq('id', m.id);
-          await supabase.from('matches').update(
-            m.next_slot === 'A'
-              ? { player_a_entry_id: m.player_b_entry_id, player_a_name: m.player_b_name }
-              : { player_b_entry_id: m.player_b_entry_id, player_b_name: m.player_b_name }
-          ).eq('id', m.next_match_id);
-        } else if (m.player_b_name === 'BYE' && m.player_a_entry_id) {
-          await supabase.from('matches').update({ status: 'bye', winner_slot: 'A', score_a: 2, score_b: 0 }).eq('id', m.id);
-          await supabase.from('matches').update(
-            m.next_slot === 'A'
-              ? { player_a_entry_id: m.player_a_entry_id, player_a_name: m.player_a_name }
-              : { player_b_entry_id: m.player_a_entry_id, player_b_name: m.player_a_name }
-          ).eq('id', m.next_match_id);
-        }
-      }
-
-      // Abre sala para confrontos da 2ª rodada que já receberam dois BYEs
-      const { data: r1 } = await supabase.from('matches').select('*').eq('tournament_id', tournament.id).eq('round_idx', 1);
-      for (const m of r1 || []) {
-        if (m.player_a_entry_id && m.player_b_entry_id && !m.room_code) {
-          await supabase.from('matches').update({ room_code: randomRoomCode(), status: 'waiting_decks' }).eq('id', m.id);
-        }
-      }
-
-      return jsonResponse({ ok: true, tournament, entriesCount: entries!.length });
+      if (error || !t) return jsonResponse({ error: error?.message || 'Erro ao criar torneio.' }, 500);
+      return jsonResponse({ ok: true, tournament: t });
     }
 
-    // Troca manual de dois jogadores na 1ª rodada
-    if (action === 'swap_round1_players') {
-      const { matchId1, slot1, matchId2, slot2 } = body;
-      const { data: m1 } = await supabase.from('matches').select('*').eq('id', matchId1).single();
-      const { data: m2 } = await supabase.from('matches').select('*').eq('id', matchId2).single();
-      if (!m1 || !m2 || m1.round_idx !== 0 || m2.round_idx !== 0) {
-        return jsonResponse({ error: 'Troca permitida apenas na 1ª fase.' }, 400);
+    // 2. LISTAR JOGADORES (com nome real — apenas Admin!)
+    if (action === 'list_players_admin') {
+      const { data: players } = await supabase
+        .from('profiles')
+        .select('user_id, nickname, full_name, role, avatar_path, created_at')
+        .order('nickname');
+      return jsonResponse({ ok: true, players: players || [] });
+    }
+
+    // 3. REDEFINIR SENHA DE UM JOGADOR
+    if (action === 'reset_player_password') {
+      const { userId, newPassword } = body;
+      if (!userId || String(newPassword || '').length < 6) {
+        return jsonResponse({ error: 'A nova senha precisa ter pelo menos 6 caracteres.' }, 400);
       }
-
-      const id1 = slot1 === 'A' ? m1.player_a_entry_id : m1.player_b_entry_id;
-      const nm1 = slot1 === 'A' ? m1.player_a_name : m1.player_b_name;
-      const id2 = slot2 === 'A' ? m2.player_a_entry_id : m2.player_b_entry_id;
-      const nm2 = slot2 === 'A' ? m2.player_a_name : m2.player_b_name;
-
-      await supabase.from('matches').update(slot1 === 'A' ? { player_a_entry_id: id2, player_a_name: nm2 } : { player_b_entry_id: id2, player_b_name: nm2 }).eq('id', m1.id);
-      await supabase.from('matches').update(slot2 === 'A' ? { player_a_entry_id: id1, player_a_name: nm1 } : { player_b_entry_id: id1, player_b_name: nm1 }).eq('id', m2.id);
+      const { error } = await supabase.auth.admin.updateUserById(userId, { password: String(newPassword) });
+      if (error) return jsonResponse({ error: error.message }, 500);
       return jsonResponse({ ok: true });
     }
 
-    // Regenera o PIN fixo de uma inscrição específica
-    if (action === 'regenerate_entry_pin') {
-      const { entryId } = body;
-      const { data: entry } = await supabase.from('tournament_entries').select('*').eq('id', entryId).single();
-      const newPin = randomPin();
-      await supabase.from('tournament_entries').update({
-        pin_hash: await sha256Hex(`${entry.tournament_id}:${newPin}`),
-        pin_plain_for_admin: newPin,
-        pin_version: (entry.pin_version || 1) + 1,
-        failed_attempts: 0,
-        locked_until: null,
-        revoked: false,
-      }).eq('id', entryId);
-      return jsonResponse({ ok: true, newPin });
+    // 4. LISTAR INSCRIÇÕES + GERAR LINK ASSINADO DO COMPROVANTE
+    if (action === 'list_registrations_admin') {
+      const { tournamentId } = body;
+      const { data: regs } = await supabase
+        .from('tournament_registrations')
+        .select('*')
+        .eq('tournament_id', tournamentId)
+        .order('created_at', { ascending: true });
+
+      const userIds = (regs || []).map((r: any) => r.user_id);
+      const { data: profs } = userIds.length
+        ? await supabase.from('profiles').select('user_id, full_name, nickname').in('user_id', userIds)
+        : { data: [] };
+      const profMap: Record<string, any> = {};
+      for (const p of profs || []) profMap[p.user_id] = p;
+
+      const enriched = [];
+      for (const r of regs || []) {
+        let receipt_signed_url: string | null = null;
+        if (r.receipt_storage_path) {
+          const { data: s } = await supabase.storage.from('payment-receipts').createSignedUrl(r.receipt_storage_path, 900);
+          receipt_signed_url = s?.signedUrl || null;
+        }
+        enriched.push({ ...r, full_name: profMap[r.user_id]?.full_name || '', receipt_signed_url });
+      }
+      return jsonResponse({ ok: true, registrations: enriched });
     }
 
-    // Finaliza um confronto manualmente (W.O. ou placar) e avança vencedor
-    if (action === 'finalize_match') {
-      const { matchId, winnerSlot, scoreA, scoreB, isWo } = body;
-      const { data: match } = await supabase.from('matches').select('*').eq('id', matchId).single();
+    if (action === 'review_registration') {
+      const { registrationId, decision } = body; // 'approved' | 'rejected' | 'removed'
+      if (!['approved', 'rejected', 'removed'].includes(decision)) return jsonResponse({ error: 'Decisão inválida.' }, 400);
+      const { error } = await supabase.from('tournament_registrations').update({
+        status: decision,
+        reviewed_by: user.id,
+        reviewed_at: new Date().toISOString(),
+      }).eq('id', registrationId);
+      if (error) return jsonResponse({ error: error.message }, 500);
+      return jsonResponse({ ok: true });
+    }
+
+    // 5. INICIAR TORNEIO (Mata-Mata ou Rodada 1 Suíça)
+    if (action === 'start_tournament') {
+      const { tournamentId, swissRoundsOverride } = body;
+      const { data: t } = await supabase.from('tournaments').select('*').eq('id', tournamentId).single();
+      if (!t) return jsonResponse({ error: 'Torneio não encontrado.' }, 404);
+      const { data: regs } = await supabase.from('tournament_registrations').select('*').eq('tournament_id', tournamentId).eq('status', 'approved');
+      const approved = regs || [];
+      if (approved.length < 2) return jsonResponse({ error: 'Aprove pelo menos 2 jogadores antes de iniciar.' }, 400);
+
+      if (t.format === 'swiss') {
+        const roundsToPlay = Number(swissRoundsOverride) || recommendedSwissRounds(approved.length);
+        const players = shuffle(approved.map((r: any) => ({ user_id: r.user_id, nickname: r.nickname, had_bye: false })));
+        let byePlayer: any = null;
+        if (players.length % 2 === 1) byePlayer = players.pop()!;
+
+        let matchNum = 1;
+        const inserts: any[] = [];
+        for (let i = 0; i < players.length; i += 2) {
+          const a = players[i], b = players[i + 1];
+          inserts.push({
+            tournament_id: tournamentId,
+            match_number: matchNum++,
+            stage: 'swiss',
+            round_idx: 0,
+            round_label: 'Rodada 1 (Suíço)',
+            bracket_pos: i / 2,
+            player_a_user_id: a.user_id,
+            player_b_user_id: b.user_id,
+            player_a_name: a.nickname,
+            player_b_name: b.nickname,
+            deadline_at: defaultDeadline(),
+            status: 'waiting_decks',
+          });
+        }
+        if (byePlayer) {
+          inserts.push({
+            tournament_id: tournamentId,
+            match_number: matchNum++,
+            stage: 'swiss',
+            round_idx: 0,
+            round_label: 'Rodada 1 (Suíço)',
+            bracket_pos: Math.floor(players.length / 2),
+            player_a_user_id: byePlayer.user_id,
+            player_b_user_id: null,
+            player_a_name: byePlayer.nickname,
+            player_b_name: 'BYE',
+            status: 'bye',
+            is_bye: true,
+            winner_slot: 'A',
+            score_a: 1,
+            score_b: 0,
+            finalized_at: new Date().toISOString(),
+          });
+          await supabase.from('tournament_registrations').update({ had_bye: true }).eq('tournament_id', tournamentId).eq('user_id', byePlayer.user_id);
+        }
+
+        await supabase.from('matches').insert(inserts);
+        await supabase.from('tournaments').update({
+          phase: 'swiss',
+          status: 'in_progress',
+          swiss_rounds: roundsToPlay,
+          current_swiss_round: 1,
+        }).eq('id', tournamentId);
+        return jsonResponse({ ok: true, swissRounds: roundsToPlay });
+      } else {
+        const shuffled = shuffle(approved.map((r: any) => ({ user_id: r.user_id, nickname: r.nickname })));
+        const size = await createKnockoutBracket(supabase, tournamentId, shuffled, 'knockout', 1);
+        await supabase.from('tournaments').update({
+          phase: 'playoffs',
+          status: 'in_progress',
+          bracket_size: size,
+        }).eq('id', tournamentId);
+        return jsonResponse({ ok: true, bracketSize: size });
+      }
+    }
+
+    // 6. GERAR PRÓXIMA RODADA SUÍÇA (só quando todos os resultados da rodada atual estiverem lançados!)
+    if (action === 'generate_next_swiss_round') {
+      const { tournamentId } = body;
+      const { data: t } = await supabase.from('tournaments').select('*').eq('id', tournamentId).single();
+      if (!t || t.format !== 'swiss') return jsonResponse({ error: 'Torneio não é Modo Suíço.' }, 400);
+
+      const { data: allMatches } = await supabase.from('matches').select('*').eq('tournament_id', tournamentId).eq('stage', 'swiss');
+      const unfinished = (allMatches || []).filter((m: any) => !['finished', 'walkover', 'bye'].includes(m.status));
+      if (unfinished.length > 0) {
+        return jsonResponse({ error: `Ainda há ${unfinished.length} partida(s) em aberto nesta rodada.` }, 400);
+      }
+
+      const nextRound = (t.current_swiss_round || 1) + 1;
+      if (nextRound > t.swiss_rounds) {
+        return jsonResponse({ error: 'Todas as rodadas suíças já foram concluídas! Encerre o torneio ou gere o Top 4/8.' }, 400);
+      }
+
+      const { data: regs } = await supabase.from('tournament_registrations').select('*').eq('tournament_id', tournamentId).eq('status', 'approved');
+      const standings = computeSwissStandings(
+        (regs || []).map((r: any) => ({ user_id: r.user_id, nickname: r.nickname, had_bye: r.had_bye })),
+        allMatches || []
+      );
+      const { pairs, byePlayer } = generateSwissPairings(standings, allMatches || []);
+
+      let matchNum = (allMatches || []).length + 1;
+      const inserts: any[] = pairs.map(([a, b], idx) => ({
+        tournament_id: tournamentId,
+        match_number: matchNum++,
+        stage: 'swiss',
+        round_idx: nextRound - 1,
+        round_label: `Rodada ${nextRound} (Suíço)`,
+        bracket_pos: idx,
+        player_a_user_id: a.user_id,
+        player_b_user_id: b.user_id,
+        player_a_name: a.nickname,
+        player_b_name: b.nickname,
+        deadline_at: defaultDeadline(),
+        status: 'waiting_decks',
+      }));
+
+      if (byePlayer) {
+        inserts.push({
+          tournament_id: tournamentId,
+          match_number: matchNum++,
+          stage: 'swiss',
+          round_idx: nextRound - 1,
+          round_label: `Rodada ${nextRound} (Suíço)`,
+          bracket_pos: pairs.length,
+          player_a_user_id: byePlayer.user_id,
+          player_b_user_id: null,
+          player_a_name: byePlayer.nickname,
+          player_b_name: 'BYE',
+          status: 'bye',
+          is_bye: true,
+          winner_slot: 'A',
+          score_a: 1,
+          score_b: 0,
+          finalized_at: new Date().toISOString(),
+        });
+        await supabase.from('tournament_registrations').update({ had_bye: true }).eq('tournament_id', tournamentId).eq('user_id', byePlayer.user_id);
+      }
+
+      await supabase.from('matches').insert(inserts);
+      await supabase.from('tournaments').update({ current_swiss_round: nextRound }).eq('id', tournamentId);
+      return jsonResponse({ ok: true, round: nextRound });
+    }
+
+    // 7. GERAR MATA-MATA TOP 4 / TOP 8 APÓS O SUÍÇO
+    if (action === 'generate_playoffs') {
+      const { tournamentId } = body;
+      const { data: t } = await supabase.from('tournaments').select('*').eq('id', tournamentId).single();
+      const cut = t?.swiss_playoff_cut === 'top8' ? 8 : 4;
+      const { data: allMatches } = await supabase.from('matches').select('*').eq('tournament_id', tournamentId).eq('stage', 'swiss');
+      const unfinished = (allMatches || []).filter((m: any) => !['finished', 'walkover', 'bye'].includes(m.status));
+      if (unfinished.length > 0) return jsonResponse({ error: 'Finalize todas as rodadas suíças primeiro.' }, 400);
+
+      const { data: regs } = await supabase.from('tournament_registrations').select('*').eq('tournament_id', tournamentId).eq('status', 'approved');
+      const standings = computeSwissStandings(
+        (regs || []).map((r: any) => ({ user_id: r.user_id, nickname: r.nickname, had_bye: r.had_bye })),
+        allMatches || []
+      );
+      const top = standings.slice(0, Math.min(cut, standings.length)).map((s) => ({ user_id: s.user_id, nickname: s.nickname }));
+      await createKnockoutBracket(supabase, tournamentId, top, 'playoff', (allMatches || []).length + 1);
+      await supabase.from('tournaments').update({ phase: 'playoffs' }).eq('id', tournamentId);
+      return jsonResponse({ ok: true, cut: top.length });
+    }
+
+    // 8. EDITAR RESULTADO (na sala ou no Histórico! 2-0, 2-1, 1-0, 0-2, 1-2, 0-1, empate, cubos)
+    if (action === 'edit_match_result') {
+      const { matchId, scoreA, scoreB, cubesA, cubesB, isDraw } = body;
+      const sA = Number(scoreA), sB = Number(scoreB);
+      const cA = Math.max(0, Number(cubesA || 0)), cB = Math.max(0, Number(cubesB || 0));
+      const { data: m } = await supabase.from('matches').select('*').eq('id', matchId).single();
+      if (!m) return jsonResponse({ error: 'Partida não encontrada.' }, 404);
+
+      const draw = Boolean(isDraw) || sA === sB;
+      const winnerSlot: 'A' | 'B' | 'DRAW' = draw ? 'DRAW' : sA > sB ? 'A' : 'B';
+
       await supabase.from('matches').update({
-        status: isWo ? 'walkover' : 'finished',
+        status: 'finished',
+        score_a: sA,
+        score_b: sB,
+        cubes_a_won: cA,
+        cubes_b_won: cB,
+        is_draw: draw,
         winner_slot: winnerSlot,
-        score_a: Number(scoreA),
-        score_b: Number(scoreB),
-        is_wo: Boolean(isWo),
-        finalized_at: new Date().toISOString(),
+        finalized_at: m.finalized_at || new Date().toISOString(),
       }).eq('id', matchId);
 
-      await cleanupImages(supabase, matchId);
-
-      if (match.next_match_id) {
-        const wId = winnerSlot === 'A' ? match.player_a_entry_id : match.player_b_entry_id;
-        const wName = winnerSlot === 'A' ? match.player_a_name : match.player_b_name;
+      // Se for mata-mata / playoff, atualiza quem avança na próxima partida
+      if (m.stage !== 'swiss' && m.next_match_id && winnerSlot !== 'DRAW') {
+        const wId = winnerSlot === 'A' ? m.player_a_user_id : m.player_b_user_id;
+        const wName = winnerSlot === 'A' ? m.player_a_name : m.player_b_name;
         const { data: next } = await supabase.from('matches').update(
-          match.next_slot === 'A' ? { player_a_entry_id: wId, player_a_name: wName } : { player_b_entry_id: wId, player_b_name: wName }
-        ).eq('id', match.next_match_id).select('*').single();
-        if (next && next.player_a_entry_id && next.player_b_entry_id && !next.room_code) {
-          await supabase.from('matches').update({ room_code: randomRoomCode(), status: 'waiting_decks' }).eq('id', next.id);
+          m.next_slot === 'A' ? { player_a_user_id: wId, player_a_name: wName } : { player_b_user_id: wId, player_b_name: wName }
+        ).eq('id', m.next_match_id).select('*').single();
+        if (next && next.player_a_user_id && next.player_b_user_id && next.status === 'pending_opponent') {
+          await supabase.from('matches').update({ status: 'waiting_decks', deadline_at: defaultDeadline() }).eq('id', next.id);
+        }
+      }
+
+      // Se torneio já está arquivado e era a final, atualiza campeão automaticamente
+      const { data: t } = await supabase.from('tournaments').select('*').eq('id', m.tournament_id).single();
+      if (t?.status === 'archived' && m.stage !== 'swiss' && !m.next_match_id && winnerSlot !== 'DRAW') {
+        await supabase.from('tournaments').update({
+          champion_user_id: winnerSlot === 'A' ? m.player_a_user_id : m.player_b_user_id,
+          champion_nickname: winnerSlot === 'A' ? m.player_a_name : m.player_b_name,
+          runner_up_nickname: winnerSlot === 'A' ? m.player_b_name : m.player_a_name,
+        }).eq('id', t.id);
+      }
+
+      return jsonResponse({ ok: true });
+    }
+
+    // 9. LIBERAR TROCA DE DECK TRAVADO ERRADO
+    if (action === 'unlock_player_decks') {
+      const { tournamentId, userId, matchId } = body;
+      await supabase.from('player_locked_decks').update({ unlocked_by_admin: true }).eq('tournament_id', tournamentId).eq('user_id', userId);
+      if (matchId) {
+        const { data: m } = await supabase.from('matches').select('*').eq('id', matchId).single();
+        if (m) {
+          const field = m.player_a_user_id === userId ? 'player_a_decks_confirmed_at' : 'player_b_decks_confirmed_at';
+          await supabase.from('matches').update({ [field]: null, status: 'waiting_decks' }).eq('id', matchId);
         }
       }
       return jsonResponse({ ok: true });
     }
 
-    // Encerra e arquiva o torneio no Histórico
+    // 10. AJUSTAR PRAZO DE 48H
+    if (action === 'adjust_match_deadline') {
+      const { matchId, deltaHours } = body;
+      const hours = Number(deltaHours);
+      const { data: m } = await supabase.from('matches').select('deadline_at').eq('id', matchId).single();
+      const base = m?.deadline_at ? Math.max(Date.now(), new Date(m.deadline_at).getTime()) : Date.now();
+      const nextIso = new Date(Math.max(Date.now() + 60_000, base + hours * 3600_000)).toISOString();
+      await supabase.from('matches').update({ deadline_at: nextIso }).eq('id', matchId);
+      return jsonResponse({ ok: true, deadline_at: nextIso });
+    }
+
+    // 11. ENCERRAR / CANCELAR / APAGAR TORNEIO
     if (action === 'archive_tournament') {
       const { tournamentId } = body;
+      const { data: t } = await supabase.from('tournaments').select('*').eq('id', tournamentId).single();
       const { data: ms } = await supabase.from('matches').select('*').eq('tournament_id', tournamentId).order('round_idx', { ascending: false });
-      const finalMatch = ms?.[0];
-      const champion = finalMatch?.winner_slot ? (finalMatch.winner_slot === 'A' ? finalMatch.player_a_name : finalMatch.player_b_name) : null;
-      const runnerUp = finalMatch?.winner_slot ? (finalMatch.winner_slot === 'A' ? finalMatch.player_b_name : finalMatch.player_a_name) : null;
+      const { data: regs } = await supabase.from('tournament_registrations').select('*').eq('tournament_id', tournamentId).eq('status', 'approved');
+
+      let championUserId: string | null = null;
+      let championNick: string | null = null;
+      let runnerUpNick: string | null = null;
+
+      const koFinal = (ms || []).find((m: any) => m.stage !== 'swiss' && !m.next_match_id && m.winner_slot && m.winner_slot !== 'DRAW');
+      if (koFinal) {
+        championUserId = koFinal.winner_slot === 'A' ? koFinal.player_a_user_id : koFinal.player_b_user_id;
+        championNick = koFinal.winner_slot === 'A' ? koFinal.player_a_name : koFinal.player_b_name;
+        runnerUpNick = koFinal.winner_slot === 'A' ? koFinal.player_b_name : koFinal.player_a_name;
+      } else if (t?.format === 'swiss') {
+        const st = computeSwissStandings((regs || []).map((r: any) => ({ user_id: r.user_id, nickname: r.nickname, had_bye: r.had_bye })), ms || []);
+        championUserId = st[0]?.user_id || null;
+        championNick = st[0]?.nickname || null;
+        runnerUpNick = st[1]?.nickname || null;
+      }
 
       await supabase.from('tournaments').update({
         status: 'archived',
+        phase: 'finished',
         is_active: false,
-        champion_name: champion,
-        runner_up_name: runnerUp,
+        champion_user_id: championUserId,
+        champion_nickname: championNick,
+        runner_up_nickname: runnerUpNick,
         finished_at: new Date().toISOString(),
       }).eq('id', tournamentId);
 
-      for (const m of ms || []) await cleanupImages(supabase, m.id);
-      return jsonResponse({ ok: true, champion, runnerUp });
+      await cleanupTournamentImages(supabase, tournamentId);
+      return jsonResponse({ ok: true, champion: championNick, runnerUp: runnerUpNick });
+    }
+
+    if (action === 'cancel_tournament') {
+      const { tournamentId } = body;
+      await supabase.from('tournaments').update({ status: 'cancelled', phase: 'finished', is_active: false, finished_at: new Date().toISOString() }).eq('id', tournamentId);
+      await cleanupTournamentImages(supabase, tournamentId);
+      return jsonResponse({ ok: true });
+    }
+
+    if (action === 'delete_tournament') {
+      const { tournamentId } = body;
+      await cleanupTournamentImages(supabase, tournamentId);
+      const { data: regs } = await supabase.from('tournament_registrations').select('receipt_storage_path').eq('tournament_id', tournamentId);
+      const rPaths = (regs || []).map((r: any) => r.receipt_storage_path).filter(Boolean);
+      if (rPaths.length) await supabase.storage.from('payment-receipts').remove(rPaths);
+      const { error } = await supabase.from('tournaments').delete().eq('id', tournamentId);
+      if (error) return jsonResponse({ error: error.message }, 500);
+      return jsonResponse({ ok: true });
     }
 
     return jsonResponse({ error: 'Ação desconhecida.' }, 400);

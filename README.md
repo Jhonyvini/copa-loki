@@ -1,54 +1,33 @@
-# Copa Loki - Torneios Marvel Snap (Guia Rápido para Subir Hoje)
+# Copa Loki — Torneios Marvel Snap (v3)
 
-Este pacote contém a versão **final e mobile-first** pronta para testar com outras pessoas em **Supabase (grátis) + GitHub + Vercel (grátis)**.
+Plataforma completa para gestão de torneios Marvel Snap com **contas por nickname e senha**, **inscrição Pix com envio de comprovante**, **Modo Suíço + Playoffs (Top 4/8)**, **Mata-Mata**, **salas autenticadas sem PIN**, **banimento secreto (Commit-Reveal SHA-256)**, **Ranking Geral** e **Perfil do Jogador**.
 
-## O que já vem pronto
-- **Mobile-first** (barra inferior fixa no celular + abas por rodada no chaveamento + upload direto da câmera/galeria).
-- **1 PIN fixo por inscrição para o campeonato inteiro** (envie só 1 vez no WhatsApp; o site abre automaticamente a sala atual do jogador a cada fase).
-- **Até 32 inscrições** com chaveamento estilo Challonge e **troca manual de confrontos** na 1ª fase.
-- **Sistema automático de 2 inscrições (`Mano` / `Mano 2`)**: evita colocar a mesma pessoa contra ela mesma na 1ª fase e prioriza **BYE** para quem tem apenas 1 inscrição.
-- **Banimento Secreto Criptográfico (`SHA-256` Commit-Reveal)** com tabela `ban_secrets` bloqueada no banco.
-- **Regra Principal MD3**: Ganhou mantém, perdeu troca, banido nunca é utilizado.
-- **Aba pública `Histórico`** + **Admin protegido por login/senha (Supabase Auth)** com nome/edição livres, criação de novo torneio e histórico geral de jogadores.
-- **Limpeza silenciosa das imagens** no Storage privado ao finalizar cada confronto (sem expor textos técnicos no site).
+## Passo a passo para atualizar seu site (Supabase + Vercel)
 
----
-
-## Passo 1 — Configurar o Supabase (5 minutos)
-1. Acesse [supabase.com](https://supabase.com), crie uma conta e clique em **New Project** (plano Free).
-2. Vá em **SQL Editor** → **New query**, cole todo o arquivo `supabase/schema.sql` e clique em **Run**.
-3. Crie seu login de **Admin**:
-   - Vá em **Authentication** → **Users** → **Add user** (e-mail e senha fortes).
-   - Copie o **UID** gerado e rode no **SQL Editor**:
-     ```sql
-     INSERT INTO public.admins (user_id, name, email, role)
-     VALUES ('COLE-O-UID-AQUI', 'Admin Copa Loki', 'seu@email.com', 'superadmin');
-     ```
-4. No seu computador (com Node.js instalado), publique as 3 Edge Functions:
-   ```bash
-   npm install -g supabase
-   supabase login
-   supabase link --project-ref SEU_PROJECT_REF
-   supabase secrets set PLAYER_TOKEN_SECRET="coloque-uma-frase-secreta-bem-grande-e-aleatoria"
-   supabase functions deploy player-auth --no-verify-jwt
-   supabase functions deploy match-action --no-verify-jwt
-   supabase functions deploy admin-action
+### 1. Banco de dados (Supabase)
+1. Acesse seu projeto **`copa-loki`** no Supabase → **SQL Editor** → **New query**.
+2. Cole todo o conteúdo de **`supabase/schema.sql`** e clique em **Run**.
+3. Garanta que seu usuário de ADM esteja na tabela `public.profiles` com `role = 'admin'`:
+   ```sql
+   INSERT INTO public.profiles (user_id, nickname, nickname_normalized, full_name, role)
+   VALUES ('SEU_USER_ID_DO_AUTH', 'AdminLoki', 'adminloki', 'Seu Nome', 'admin')
+   ON CONFLICT (user_id) DO UPDATE SET role = 'admin';
    ```
+   *(Substitua `SEU_USER_ID_DO_AUTH` pelo UID da sua conta em Authentication → Users.)*
 
-## Passo 2 — Subir no GitHub e Publicar na Vercel (3 minutos)
-1. Crie um repositório no [github.com](https://github.com) e suba esta pasta:
-   ```bash
-   git init
-   git add .
-   git commit -m "Copa Loki v2 final"
-   git branch -M main
-   git remote add origin https://github.com/SEU-USUARIO/copa-loki.git
-   git push -u origin main
-   ```
-2. Acesse [vercel.com](https://vercel.com) → **Add New Project** → importe `copa-loki`.
-3. Adicione apenas estas 2 variáveis (**Settings → API** do Supabase):
-   - `VITE_SUPABASE_URL`
-   - `VITE_SUPABASE_ANON_KEY`
-4. Clique em **Deploy**. Pronto! Você recebe o link gratuito `https://seu-projeto.vercel.app` para mandar no WhatsApp e começar a testar!
+### 2. Publicar as 3 Edge Functions (pelo `cmd` do Windows)
+Abra o **Prompt de Comando (`cmd`)** dentro da pasta do projeto extraído e rode:
 
-> **Importante:** Nunca coloque a chave `SERVICE_ROLE_KEY` na Vercel ou no arquivo `.env`. Ela é usada apenas dentro das Edge Functions do Supabase.
+```cmd
+npx supabase login
+npx supabase link --project-ref veujlcqttlgilzdzxwhk
+npx supabase functions deploy auth-api --no-verify-jwt --yes
+npx supabase functions deploy tournament-action --yes
+npx supabase functions deploy admin-action --yes
+```
+
+> Use **`--no-verify-jwt`** apenas em `auth-api` (para permitir cadastro e login).
+
+### 3. Subir os arquivos para o GitHub
+Substitua os arquivos do seu repositório `copa-loki` pelos arquivos desta pasta (sem apagar o `.env` da Vercel — as variáveis `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` continuam exatamente iguais).
+Assim que o push for feito, a **Vercel** faz o deploy automático!

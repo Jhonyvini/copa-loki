@@ -1,429 +1,728 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Camera, CheckCircle2, Clock, Image as ImageIcon, Lock, LogOut, MessageSquare, RefreshCw, Send, ShieldAlert, Swords, X } from 'lucide-react';
-import { callFn } from '../lib/supabase';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  Ban,
+  Check,
+  Clock,
+  Lock,
+  MessageSquare,
+  Send,
+  Shield,
+  Unlock,
+  Upload,
+  X,
+} from 'lucide-react';
+import { callFn, formatCountdown } from '../lib/supabase';
 import { optimizeDeckImage } from '../lib/imageOptimizer';
+import { BanReveal, DeckRow, GameRound, MatchMessage, MatchRow, Tournament } from '../lib/types';
 
-interface PlayerRoomProps {
-  token: string;
-  onLogout: () => void;
+interface RoomState {
+  mySlot: 'A' | 'B' | 'ADMIN';
+  tournament: Tournament;
+  match: MatchRow;
+  decksA: DeckRow[];
+  decksB: DeckRow[];
+  myLockedDecks: { deck_number: number; storage_path: string | null; unlocked_by_admin: boolean }[];
+  commits: { player_slot: 'A' | 'B'; commit_hash: string }[];
+  reveals: BanReveal[];
+  rounds: GameRound[];
+  messages: MatchMessage[];
 }
 
-function formatRemaining(deadlineIso: string | null | undefined, nowMs: number): { text: string; expired: boolean } | null {
-  if (!deadlineIso) return null;
-  const diff = new Date(deadlineIso).getTime() - nowMs;
-  if (diff <= 0) return { text: 'Prazo encerrado', expired: true };
-  const totalMin = Math.floor(diff / 60000);
-  const hours = Math.floor(totalMin / 60);
-  const mins = totalMin % 60;
-  return { text: `${hours}h ${String(mins).padStart(2, '0')}m`, expired: false };
+interface Props {
+  matchId: string;
+  onBack: () => void;
+  onOpenProfile: (userId: string, nickname: string) => void;
+  onRefreshParent: () => void;
 }
 
-export const PlayerRoom: React.FC<PlayerRoomProps> = ({ token, onLogout }) => {
-  const [data, setData] = useState<any>(null);
+const SCORE_PRESETS = [
+  { label: '2-0', a: 2, b: 0 },
+  { label: '2-1', a: 2, b: 1 },
+  { label: '1-0', a: 1, b: 0 },
+  { label: '0-2', a: 0, b: 2 },
+  { label: '1-2', a: 1, b: 2 },
+  { label: '0-1', a: 0, b: 1 },
+  { label: 'Empate', a: 1, b: 1, draw: true },
+];
+
+export default function PlayerRoom({ matchId, onBack, onOpenProfile, onRefreshParent }: Props) {
+  const [state, setState] = useState<RoomState | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [zoom, setZoom] = useState<{ url: string; label: string } | null>(null);
-  const [banChoice, setBanChoice] = useState<number | null>(null);
-  const [roundPick, setRoundPick] = useState<'A' | 'B' | null>(null);
-  const [cubes, setCubes] = useState<number>(1);
-  const [proofFile, setProofFile] = useState<File | null>(null);
-  const [chatText, setChatText] = useState('');
-  const [nowMs, setNowMs] = useState(Date.now());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
 
-  const load = useCallback(async () => {
+  // Registro de jogo (MD1/MD3)
+  const [winnerSlot, setWinnerSlot] = useState<'A' | 'B'>('A');
+  const [cubes, setCubes] = useState(2);
+  const [proofFile, setProofFile] = useState<File | null>(null);
+
+  // Chat
+  const [chatText, setChatText] = useState('');
+
+  // Edição rápida ADM
+  const [adminScoreA, setAdminScoreA] = useState(2);
+  const [adminScoreB, setAdminScoreB] = useState(0);
+  const [adminCubesA, setAdminCubesA] = useState(0);
+  const [adminCubesB, setAdminCubesB] = useState(0);
+  const [adminDraw, setAdminDraw] = useState(false);
+
+  const loadState = useCallback(async () => {
     try {
-      const res = await callFn('match-action', { action: 'get_state' }, { playerToken: token });
-      setData(res);
-      setErr(null);
-    } catch (e) {
-      setErr((e as Error).message);
+      const res = await callFn<RoomState>('tournament-action', {
+        action: 'get_room_state',
+        matchId,
+      });
+      setState(res);
+      setAdminScoreA(res.match.score_a);
+      setAdminScoreB(res.match.score_b);
+      setAdminCubesA(res.match.cubes_a_won);
+      setAdminCubesB(res.match.cubes_b_won);
+      setAdminDraw(Boolean(res.match.is_draw));
+      setError('');
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao carregar sala.');
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [matchId]);
 
   useEffect(() => {
-    load();
-    const id = setInterval(load, 8000);
-    const clk = setInterval(() => setNowMs(Date.now()), 30000);
-    return () => { clearInterval(id); clearInterval(clk); };
-  }, [load]);
+    loadState();
+    const t = setInterval(loadState, 12000);
+    return () => clearInterval(t);
+  }, [loadState]);
 
-  const upload = async (deckNum: number, file: File) => {
-    setErr(null); setBusy(`u${deckNum}`);
+  const handleUploadDeck = async (deckNum: number, file: File) => {
+    setBusy(true); setError(''); setInfo('');
     try {
-      const { blob, mimeType } = await optimizeDeckImage(file);
-      const { signedUrl } = await callFn('match-action', { action: 'get_upload_url', deckNumber: deckNum, mimeType, fileSize: blob.size }, { playerToken: token });
-      const put = await fetch(signedUrl, { method: 'PUT', headers: { 'Content-Type': mimeType }, body: blob });
-      if (!put.ok) throw new Error('Falha ao enviar imagem.');
-      setMsg(`Deck ${deckNum} enviado!`);
-      await load();
-    } catch (e) {
-      setErr((e as Error).message);
+      const opt = await optimizeDeckImage(file);
+      const { signedUrl } = await callFn<{ signedUrl: string }>('tournament-action', {
+        action: 'get_deck_upload_url',
+        matchId,
+        deckNumber: deckNum,
+        mimeType: opt.mimeType,
+        fileSize: opt.blob.size,
+      });
+      const put = await fetch(signedUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': opt.mimeType },
+        body: opt.blob,
+      });
+      if (!put.ok) throw new Error('Falha ao enviar imagem do deck.');
+      setInfo(`Deck ${deckNum} enviado!`);
+      await loadState();
+    } catch (err) {
+      setError((err as Error).message || 'Erro no envio.');
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
-  const confirmDecks = async () => {
-    setErr(null); setBusy('confirm');
+  const handleConfirmDecks = async () => {
+    setBusy(true); setError(''); setInfo('');
     try {
-      const r = await callFn('match-action', { action: 'confirm_decks' }, { playerToken: token });
-      setMsg(r.bothReady ? 'Os dois confirmaram! Escolha seu banimento secreto.' : 'Seus 3 decks foram travados! Aguardando adversário.');
-      await load();
-    } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
+      await callFn('tournament-action', { action: 'confirm_decks', matchId });
+      setInfo('Decks confirmados!');
+      await loadState();
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao confirmar decks.');
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const submitBan = async () => {
-    if (!banChoice) return;
-    setErr(null); setBusy('ban');
+  const handleUseLockedDecks = async () => {
+    setBusy(true); setError(''); setInfo('');
     try {
-      const r = await callFn('match-action', { action: 'submit_ban', bannedDeckNumber: banChoice }, { playerToken: token });
-      setBanChoice(null);
-      setMsg(r.revealed ? 'Banimentos revelados simultaneamente!' : 'Seu banimento secreto está travado! Aguardando o adversário.');
-      await load();
-    } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
+      await callFn('tournament-action', { action: 'use_locked_decks', matchId });
+      setInfo('Decks travados carregados e confirmados!');
+      await loadState();
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao carregar decks travados.');
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const submitRound = async () => {
-    if (!roundPick) return;
-    setErr(null); setBusy('round');
+  const handleBan = async (bannedDeckNumber: number) => {
+    setBusy(true); setError(''); setInfo('');
+    try {
+      const res = await callFn<{ revealed: boolean }>('tournament-action', {
+        action: 'submit_ban',
+        matchId,
+        bannedDeckNumber,
+      });
+      setInfo(res.revealed ? 'Banimentos revelados!' : 'Banimento travado! Aguardando adversário.');
+      await loadState();
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao banir deck.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubmitRound = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setError(''); setInfo('');
     try {
       let proofPath: string | null = null;
       if (proofFile) {
-        const { blob, mimeType } = await optimizeDeckImage(proofFile);
-        const up = await callFn('match-action', { action: 'get_round_proof_upload_url', mimeType }, { playerToken: token });
-        const put = await fetch(up.signedUrl, { method: 'PUT', headers: { 'Content-Type': mimeType }, body: blob });
-        if (!put.ok) throw new Error('Falha ao enviar print do resultado.');
-        proofPath = up.path;
+        const opt = await optimizeDeckImage(proofFile);
+        const { signedUrl, path } = await callFn<{ signedUrl: string; path: string }>('tournament-action', {
+          action: 'get_round_proof_upload_url',
+          matchId,
+          mimeType: opt.mimeType,
+        });
+        const put = await fetch(signedUrl, {
+          method: 'PUT',
+          headers: { 'Content-Type': opt.mimeType },
+          body: opt.blob,
+        });
+        if (put.ok) proofPath = path;
       }
-      await callFn('match-action', { action: 'submit_round_result', winnerSlot: roundPick, cubes, proofPath }, { playerToken: token });
-      setRoundPick(null);
-      setCubes(1);
+      await callFn('tournament-action', {
+        action: 'submit_round_result',
+        matchId,
+        winnerSlot,
+        cubes,
+        proofPath,
+      });
       setProofFile(null);
-      setMsg('Resultado enviado! Aguardando o adversário confirmar para contabilizar.');
-      await load();
-    } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
-  };
-
-  const confirmRound = async () => {
-    setErr(null); setBusy('confirm_round');
-    try {
-      const r = await callFn('match-action', { action: 'confirm_round_result' }, { playerToken: token });
-      setMsg(r.seriesComplete ? 'Série finalizada! Avanço atualizado no Torneio.' : `Confirmado! Placar ${r.scoreA}x${r.scoreB}`);
-      await load();
-    } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
-  };
-
-  const cancelRound = async () => {
-    setErr(null); setBusy('cancel_round');
-    try {
-      await callFn('match-action', { action: 'cancel_round_result' }, { playerToken: token });
-      setMsg('Registro cancelado. Vocês já podem enviar o resultado correto.');
-      await load();
-    } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
-  };
-
-  const sendMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = chatText.trim();
-    if (!text) return;
-    setErr(null); setBusy('chat');
-    try {
-      await callFn('match-action', { action: 'send_message', body: text }, { playerToken: token });
-      setChatText('');
-      await load();
-    } catch (err2) {
-      setErr((err2 as Error).message);
+      setInfo('Resultado enviado! Aguardando confirmação do adversário.');
+      await loadState();
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao registrar jogo.');
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
-  if (loading) return <div className="py-16 text-center text-sm text-zinc-400">Carregando sua partida...</div>;
-  if (!data || data.noMatch) {
+  const handleConfirmRound = async () => {
+    setBusy(true); setError(''); setInfo('');
+    try {
+      await callFn('tournament-action', { action: 'confirm_round_result', matchId });
+      setInfo('Resultado confirmado!');
+      await loadState();
+      onRefreshParent();
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao confirmar.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelRound = async () => {
+    setBusy(true); setError(''); setInfo('');
+    try {
+      await callFn('tournament-action', { action: 'cancel_round_result', matchId });
+      setInfo('Registro cancelado. Você pode lançar novamente.');
+      await loadState();
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao cancelar.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSendChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatText.trim()) return;
+    setBusy(true);
+    try {
+      await callFn('tournament-action', { action: 'send_message', matchId, body: chatText.trim() });
+      setChatText('');
+      await loadState();
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao enviar mensagem.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdminEditResult = async () => {
+    setBusy(true); setError(''); setInfo('');
+    try {
+      await callFn('admin-action', {
+        action: 'edit_match_result',
+        matchId,
+        scoreA: adminScoreA,
+        scoreB: adminScoreB,
+        cubesA: adminCubesA,
+        cubesB: adminCubesB,
+        isDraw: adminDraw,
+      });
+      setInfo('Placar atualizado pelo ADM!');
+      await loadState();
+      onRefreshParent();
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao editar placar.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdminDeadline = async (deltaHours: number) => {
+    setBusy(true);
+    try {
+      await callFn('admin-action', { action: 'adjust_match_deadline', matchId, deltaHours });
+      setInfo(`Prazo ajustado em ${deltaHours > 0 ? '+' : ''}${deltaHours}h.`);
+      await loadState();
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao ajustar prazo.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdminUnlock = async (userId: string | null) => {
+    if (!userId || !state) return;
+    setBusy(true);
+    try {
+      await callFn('admin-action', {
+        action: 'unlock_player_decks',
+        tournamentId: state.tournament.id,
+        userId,
+        matchId,
+      });
+      setInfo('Troca de deck liberada para o jogador!');
+      await loadState();
+    } catch (err) {
+      setError((err as Error).message || 'Erro ao liberar deck.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loading) {
+    return <div className="rune-card rounded-2xl p-8 text-center text-sm text-zinc-400">Carregando sala...</div>;
+  }
+
+  if (!state) {
     return (
-      <div className="rune-card rounded-2xl p-6 text-center space-y-3">
-        <p className="text-sm text-zinc-200">{err || `Olá, ${data?.displayName || 'jogador'}! Você não possui confronto aberto no momento.`}</p>
-        <button onClick={onLogout} className="px-4 py-2.5 rounded-xl border border-obsidian-600 text-xs text-zinc-200">Trocar PIN</button>
+      <div className="rune-card rounded-2xl p-8 text-center">
+        <p className="text-sm text-red-300">{error || 'Sala indisponível.'}</p>
+        <button onClick={onBack} className="mt-4 rounded-xl bg-obsidian-800 px-4 py-2 text-xs font-bold text-white">
+          Voltar
+        </button>
       </div>
     );
   }
 
-  const { match, mySlot, myDecks, opponentDecks, commits, reveals, rounds, messages } = data;
-  const oppSlot: 'A' | 'B' = mySlot === 'A' ? 'B' : 'A';
-  const myName = mySlot === 'A' ? match.player_a_name : match.player_b_name;
-  const oppName = mySlot === 'A' ? match.player_b_name : match.player_a_name;
-  const nameOf = (slot: 'A' | 'B') => (slot === 'A' ? match.player_a_name : match.player_b_name);
-  const myConf = Boolean(mySlot === 'A' ? match.player_a_decks_confirmed_at : match.player_b_decks_confirmed_at);
-  const oppConf = Boolean(mySlot === 'A' ? match.player_b_decks_confirmed_at : match.player_a_decks_confirmed_at);
-  const bothConf = myConf && oppConf;
-  const myCommit = (commits || []).find((c: any) => c.player_slot === mySlot);
-  const myReveal = (reveals || []).find((r: any) => r.player_slot === mySlot);
-  const oppReveal = (reveals || []).find((r: any) => r.player_slot === oppSlot);
-  const revealed = Boolean(myReveal && oppReveal);
-  const over = match.status === 'finished' || match.status === 'walkover' || match.score_a >= 2 || match.score_b >= 2;
-  const uploadedCount = [1, 2, 3].filter((n) => (myDecks || []).some((d: any) => d.deck_number === n && d.has_image)).length;
-  const pendingRound = (rounds || []).find((r: any) => r.status === 'pending');
-  const confirmedRounds = (rounds || []).filter((r: any) => r.status !== 'pending');
-  const remaining = !over ? formatRemaining(match.deadline_at, nowMs) : null;
+  const { mySlot, tournament, match, decksA, decksB, myLockedDecks, commits, reveals, rounds, messages } = state;
+  const isAdmin = mySlot === 'ADMIN';
+  const deckCount = tournament.deck_count || 3;
+  const banEnabled = Boolean(tournament.ban_enabled) && deckCount >= 2;
+  const myConfirmed = mySlot === 'A' ? Boolean(match.player_a_decks_confirmed_at) : mySlot === 'B' ? Boolean(match.player_b_decks_confirmed_at) : false;
+  const bothConfirmed = Boolean(match.player_a_decks_confirmed_at && match.player_b_decks_confirmed_at);
+  const myDecks = mySlot === 'A' ? decksA : decksB;
+  const oppDecks = mySlot === 'A' ? decksB : decksA;
+  const hasLockedReady =
+    tournament.deck_rule === 'locked' &&
+    mySlot !== 'ADMIN' &&
+    myLockedDecks.length >= deckCount &&
+    myLockedDecks.every((d) => Boolean(d.storage_path) && !d.unlocked_by_admin);
+
+  const myCommit = commits.find((c) => c.player_slot === mySlot);
+  const bannedOnA = reveals.find((r) => r.player_slot === 'B')?.banned_opponent_deck || null;
+  const bannedOnB = reveals.find((r) => r.player_slot === 'A')?.banned_opponent_deck || null;
+  const pendingRound = rounds.find((r) => r.status === 'pending');
+  const cd = formatCountdown(match.deadline_at);
+  const isFinished = ['finished', 'walkover', 'bye'].includes(match.status);
+  const readyToPlay = (bothConfirmed && (!banEnabled || reveals.length === 2)) || match.status === 'bans_revealed' || match.status === 'in_progress';
 
   return (
-    <div className="space-y-4">
-      <div className="rune-card rounded-2xl p-4 space-y-2">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-xs font-bold text-loki-400">{match.room_code}</span>
-              <span className="text-[11px] text-zinc-400 truncate">{match.round_label}</span>
-            </div>
-            <p className="text-sm font-bold text-white truncate">{myName} ({mySlot === 'A' ? match.score_a : match.score_b}) vs ({mySlot === 'A' ? match.score_b : match.score_a}) {oppName}</p>
-          </div>
-          <div className="flex gap-1.5 shrink-0">
-            <button onClick={load} className="p-2.5 rounded-xl bg-obsidian-900 border border-obsidian-700 text-zinc-300"><RefreshCw className="w-4 h-4" /></button>
-            <button onClick={onLogout} className="p-2.5 rounded-xl bg-obsidian-900 border border-obsidian-700 text-zinc-300"><LogOut className="w-4 h-4" /></button>
-          </div>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          onClick={onBack}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-obsidian-600 bg-obsidian-900 px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:border-loki-500/50"
+        >
+          <ArrowLeft className="h-4 w-4" /> Voltar
+        </button>
+        <div className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${
+          isFinished ? 'bg-obsidian-800 text-zinc-300' : cd.expired ? 'bg-red-950/60 text-red-300' : 'bg-loki-500/15 text-loki-400'
+        }`}>
+          <Clock className="h-3.5 w-3.5" /> {isFinished ? 'Partida encerrada' : cd.label}
         </div>
-        {remaining && (
-          <div className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${remaining.expired ? 'bg-red-950/50 border-red-500/40 text-red-300' : 'bg-obsidian-950 border-loki-500/30 text-loki-300'}`}>
-            <Clock className="w-3.5 h-3.5" /> Tempo restante: {remaining.text}
-          </div>
-        )}
       </div>
 
-      {err && <div className="rounded-xl bg-red-950/50 border border-red-500/40 p-3 text-xs text-red-200">{err}</div>}
-      {msg && <div className="rounded-xl bg-loki-500/10 border border-loki-500/40 p-3 text-xs text-loki-300 flex gap-2"><CheckCircle2 className="w-4 h-4 shrink-0" /><span>{msg}</span></div>}
-
-      <section className="rune-card rounded-2xl p-4 space-y-3">
-        <h3 className="font-display text-base font-bold text-white">1. Seus 3 Decks</h3>
-        <p className="text-xs text-zinc-400">Sem cartas repetidas • Arishem proibido</p>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {[1, 2, 3].map((n) => {
-            const d = (myDecks || []).find((x: any) => x.deck_number === n);
-            const banned = oppReveal?.banned_opponent_deck === n;
-            return (
-              <div key={n} className={`rounded-xl border p-3 ${banned ? 'border-red-500/60 bg-red-950/20' : 'border-obsidian-600 bg-obsidian-950/70'}`}>
-                <div className="flex justify-between mb-2">
-                  <span className="text-xs font-bold">DECK {n}</span>
-                  {banned && <span className="text-[10px] font-bold bg-red-600 text-white px-1.5 py-0.5 rounded">Banido</span>}
-                </div>
-                {d?.signed_url ? (
-                  <img src={d.signed_url} alt={`Deck ${n}`} onClick={() => setZoom({ url: d.signed_url, label: `Deck ${n}` })} className={`w-full aspect-[4/3] object-cover rounded-lg mb-2 cursor-pointer ${banned ? 'grayscale opacity-45' : ''}`} />
-                ) : (
-                  <div className="w-full aspect-[4/3] rounded-lg border border-dashed border-obsidian-600 flex flex-col items-center justify-center text-xs text-zinc-500 mb-2">
-                    <Camera className="w-5 h-5 mb-1 opacity-60" />{over ? 'Encerrado' : 'Sem imagem'}
-                  </div>
-                )}
-                {!myConf && !over && (
-                  <label className="block w-full text-center py-2.5 rounded-xl bg-loki-500/15 border border-loki-500/40 text-xs font-bold text-loki-300 cursor-pointer">
-                    {busy === `u${n}` ? 'Enviando...' : d?.has_image ? 'Trocar imagem' : 'Foto ou Galeria'}
-                    <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(n, f); e.target.value = ''; }} />
-                  </label>
-                )}
-              </div>
-            );
-          })}
+      {/* PLACAR */}
+      <section className="rune-card rounded-2xl p-5">
+        <div className="text-center text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+          {match.round_label} • MD{tournament.best_of} • {deckCount} deck(s)
+          {banEnabled ? ' • Com Ban' : ' • Sem Ban'}
         </div>
-        {!myConf && !over && (
-          <button disabled={uploadedCount < 3 || Boolean(busy)} onClick={confirmDecks} className="w-full py-3.5 rounded-xl bg-loki-600 disabled:opacity-40 text-obsidian-950 font-bold text-sm">
-            Confirmar e Travar 3 Decks ({uploadedCount}/3)
-          </button>
-        )}
+        <div className="mt-3 flex items-center justify-center gap-4 sm:gap-8">
+          <div className="flex-1 text-right">
+            <button
+              onClick={() => match.player_a_user_id && onOpenProfile(match.player_a_user_id, match.player_a_name)}
+              className="font-display text-lg font-bold text-white hover:text-loki-400 sm:text-2xl"
+            >
+              {match.player_a_name}
+            </button>
+            <div className="text-[11px] text-zinc-400">Cubos: {match.cubes_a_won}</div>
+          </div>
+          <div className="rounded-2xl border border-loki-500/30 bg-obsidian-950 px-5 py-2 font-display text-2xl font-bold text-loki-400 sm:text-3xl">
+            {match.score_a} – {match.score_b}
+          </div>
+          <div className="flex-1 text-left">
+            <button
+              onClick={() => match.player_b_user_id && onOpenProfile(match.player_b_user_id, match.player_b_name)}
+              className="font-display text-lg font-bold text-white hover:text-loki-400 sm:text-2xl"
+            >
+              {match.player_b_name}
+            </button>
+            <div className="text-[11px] text-zinc-400">Cubos: {match.cubes_b_won}</div>
+          </div>
+        </div>
+
+        {error && <div className="mt-3 rounded-xl border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">{error}</div>}
+        {info && <div className="mt-3 rounded-xl border border-loki-500/40 bg-loki-500/15 px-3 py-2 text-xs text-loki-300">{info}</div>}
       </section>
 
-      {!bothConf ? (
-        <section className="rune-card rounded-2xl p-5 text-center text-xs text-zinc-400">
-          <Lock className="w-6 h-6 mx-auto mb-2 text-zinc-500" />
-          Aguardando os dois jogadores confirmarem os 3 decks para liberar os banimentos.
-        </section>
-      ) : (
-        <section className="rune-card rounded-2xl p-4 space-y-3">
-          <h3 className="font-display text-base font-bold text-white flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-loki-400" /> Decks de {oppName} {revealed ? '' : '— Banimento Secreto'}
+      {/* PAINEL RÁPIDO ADM DENTRO DA SALA */}
+      {isAdmin && (
+        <section className="rune-card rounded-2xl border-rune-gold/40 p-5">
+          <h3 className="flex items-center gap-2 font-display text-sm font-bold text-rune-gold">
+            <Shield className="h-4 w-4" /> Controles do ADM
           </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {[1, 2, 3].map((n) => {
-              const d = (opponentDecks || []).find((x: any) => x.deck_number === n);
-              const banned = myReveal?.banned_opponent_deck === n;
-              return (
-                <div key={n} className={`rounded-xl border p-3 ${banned ? 'border-red-500/60 bg-red-950/20' : 'border-obsidian-600 bg-obsidian-950/70'}`}>
-                  <div className="flex justify-between mb-2">
-                    <span className="text-xs font-bold">DECK {n}</span>
-                    {banned && <span className="text-[10px] font-bold bg-red-600 text-white px-1.5 py-0.5 rounded">Banido</span>}
-                  </div>
-                  {d?.signed_url ? (
-                    <img src={d.signed_url} alt={`Rival Deck ${n}`} onClick={() => setZoom({ url: d.signed_url, label: `${oppName} — Deck ${n}` })} className={`w-full aspect-[4/3] object-cover rounded-lg mb-2 cursor-pointer ${banned ? 'grayscale opacity-45' : ''}`} />
-                  ) : <div className="w-full aspect-[4/3] rounded-lg bg-zinc-900 mb-2" />}
-                  {!myCommit && !over && (
-                    <button onClick={() => setBanChoice(n)} className="w-full py-2.5 rounded-xl bg-red-950/40 hover:bg-red-600 border border-red-500/40 text-xs font-bold text-red-200">
-                      Banir Deck {n}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button onClick={() => handleAdminDeadline(-12)} disabled={busy} className="rounded-lg bg-obsidian-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-obsidian-700">-12h</button>
+            <button onClick={() => handleAdminDeadline(12)} disabled={busy} className="rounded-lg bg-obsidian-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-obsidian-700">+12h</button>
+            <button onClick={() => handleAdminDeadline(24)} disabled={busy} className="rounded-lg bg-obsidian-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-obsidian-700">+24h</button>
+            {tournament.deck_rule === 'locked' && (
+              <>
+                <button onClick={() => handleAdminUnlock(match.player_a_user_id)} disabled={busy} className="inline-flex items-center gap-1 rounded-lg bg-amber-950/60 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-900/60">
+                  <Unlock className="h-3.5 w-3.5" /> Liberar deck ({match.player_a_name})
+                </button>
+                <button onClick={() => handleAdminUnlock(match.player_b_user_id)} disabled={busy} className="inline-flex items-center gap-1 rounded-lg bg-amber-950/60 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-900/60">
+                  <Unlock className="h-3.5 w-3.5" /> Liberar deck ({match.player_b_name})
+                </button>
+              </>
+            )}
           </div>
-          {myCommit && !revealed && (
-            <p className="text-xs text-amber-300 break-all">🔒 Seu banimento secreto está travado (SHA-256: <code className="text-zinc-300">{myCommit.commit_hash}</code>). Aguardando {oppName}.</p>
+
+          <div className="mt-4 border-t border-obsidian-700 pt-3">
+            <div className="flex flex-wrap gap-1.5">
+              {SCORE_PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => { setAdminScoreA(p.a); setAdminScoreB(p.b); setAdminDraw(Boolean(p.draw)); }}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                    adminScoreA === p.a && adminScoreB === p.b && adminDraw === Boolean(p.draw)
+                      ? 'bg-rune-gold text-obsidian-950'
+                      : 'border border-obsidian-600 bg-obsidian-950 text-zinc-300'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="text-[10px] text-zinc-400">Cubos ({match.player_a_name})</label>
+                <input type="number" min={0} value={adminCubesA} onChange={(e) => setAdminCubesA(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-obsidian-600 bg-obsidian-950 px-2.5 py-1.5 text-xs text-white" />
+              </div>
+              <div>
+                <label className="text-[10px] text-zinc-400">Cubos ({match.player_b_name})</label>
+                <input type="number" min={0} value={adminCubesB} onChange={(e) => setAdminCubesB(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-obsidian-600 bg-obsidian-950 px-2.5 py-1.5 text-xs text-white" />
+              </div>
+              <button onClick={handleAdminEditResult} disabled={busy} className="col-span-2 self-end rounded-xl bg-rune-gold py-2 text-xs font-bold text-obsidian-950 hover:opacity-90 sm:col-span-1">
+                Salvar Placar
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ENVIO DE DECKS (JOGADORES) */}
+      {!isAdmin && !myConfirmed && !isFinished && (
+        <section className="rune-card rounded-2xl p-5">
+          <h3 className="flex items-center gap-2 font-display text-base font-bold text-white">
+            <Lock className="h-4 w-4 text-loki-400" /> Seus Baralhos ({deckCount})
+          </h3>
+          {tournament.deck_rule === 'locked' && (
+            <p className="mt-1 text-xs text-amber-300">
+              Regra de decks travados: os baralhos enviados na 1ª partida ficam valendo o torneio todo.
+            </p>
+          )}
+
+          {hasLockedReady ? (
+            <div className="mt-4">
+              <button
+                onClick={handleUseLockedDecks}
+                disabled={busy}
+                className="w-full rounded-xl bg-loki-500 py-3 text-sm font-bold text-obsidian-950 hover:bg-loki-400 disabled:opacity-50"
+              >
+                Usar meus baralhos registrados e confirmar
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                {Array.from({ length: deckCount }, (_, i) => i + 1).map((num) => {
+                  const found = myDecks.find((d) => d.deck_number === num);
+                  return (
+                    <div key={num} className="rounded-xl border border-obsidian-600 bg-obsidian-950 p-3">
+                      <div className="mb-2 flex items-center justify-between text-xs font-bold text-zinc-300">
+                        <span>Deck {num}</span>
+                        {found?.has_image && <span className="text-loki-400">Enviado</span>}
+                      </div>
+                      {found?.signed_url && (
+                        <img src={found.signed_url} alt={`Deck ${num}`} className="mb-2 h-32 w-full rounded-lg object-cover" />
+                      )}
+                      <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-obsidian-800 py-2 text-xs font-semibold text-white hover:bg-obsidian-700">
+                        <Upload className="h-3.5 w-3.5" /> {found?.has_image ? 'Trocar' : 'Enviar print'}
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) handleUploadDeck(num, f);
+                          }}
+                        />
+                      </label>
+                    </div>
+                  );
+                })}
+              </div>
+              <button
+                onClick={handleConfirmDecks}
+                disabled={busy || myDecks.filter((d) => d.has_image).length < deckCount}
+                className="mt-4 w-full rounded-xl bg-loki-500 py-3 text-sm font-bold text-obsidian-950 hover:bg-loki-400 disabled:opacity-50"
+              >
+                Confirmar meus decks
+              </button>
+            </>
           )}
         </section>
       )}
 
-      {revealed && (
-        <section className="rune-card rounded-2xl p-4 space-y-3">
-          <h3 className="font-display text-base font-bold text-white flex items-center gap-2">
-            <Swords className="w-4 h-4 text-loki-400" /> Registro da MD3
-          </h3>
-          <p className="text-xs text-zinc-400">Cada jogador escolhe livremente entre os <strong className="text-white">2 decks não banidos</strong>.</p>
-          {!over ? (
-            pendingRound ? (
-              <div className="rounded-xl bg-amber-950/35 border border-amber-500/50 p-4 space-y-3">
-                <p className="text-xs text-amber-200 font-semibold">
-                  {nameOf(pendingRound.recorded_by_slot)} registrou que <strong>{nameOf(pendingRound.winner_slot)}</strong> venceu a P{pendingRound.round_number} por <strong>{pendingRound.cubes} {pendingRound.cubes === 1 ? 'cubo' : 'cubos'}</strong>.
-                </p>
-                {pendingRound.proof_signed_url && (
-                  <button onClick={() => setZoom({ url: pendingRound.proof_signed_url, label: `Print P${pendingRound.round_number}` })} className="inline-flex items-center gap-1.5 text-xs font-semibold text-loki-300 underline">
-                    <ImageIcon className="w-4 h-4" /> Ver print do resultado
-                  </button>
-                )}
-                {pendingRound.recorded_by_slot === mySlot ? (
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <span className="flex-1 text-xs text-zinc-300 py-2">Aguardando {oppName} confirmar...</span>
-                    <button disabled={Boolean(busy)} onClick={cancelRound} className="px-4 py-2.5 rounded-xl border border-obsidian-600 text-xs font-semibold text-zinc-200">
-                      Cancelar / Corrigir
-                    </button>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <button disabled={Boolean(busy)} onClick={confirmRound} className="py-3 rounded-xl bg-loki-600 text-obsidian-950 font-bold text-xs">
-                      Confirmar Resultado
-                    </button>
-                    <button disabled={Boolean(busy)} onClick={cancelRound} className="py-3 rounded-xl bg-red-950/50 border border-red-500/40 text-red-200 font-bold text-xs">
-                      Recusar / Corrigir
-                    </button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
-                <button disabled={Boolean(busy)} onClick={() => { setRoundPick(mySlot); setCubes(1); setProofFile(null); }} className="py-3 rounded-xl bg-loki-600 text-obsidian-950 font-bold text-xs">Eu venci P{match.current_round_number}</button>
-                <button disabled={Boolean(busy)} onClick={() => { setRoundPick(oppSlot); setCubes(1); setProofFile(null); }} className="py-3 rounded-xl bg-obsidian-800 border border-obsidian-600 text-zinc-200 font-bold text-xs">{oppName} venceu</button>
-              </div>
-            )
-          ) : (
-            <p className="text-xs font-bold text-loki-400">Confronto encerrado! Confira a próxima fase na aba Torneio.</p>
+      {/* BANIMENTO & DECKS DO ADVERSÁRIO */}
+      {(bothConfirmed || isAdmin) && (decksA.length > 0 || decksB.length > 0) && (
+        <section className="rune-card rounded-2xl p-5 space-y-5">
+          {banEnabled && !isAdmin && !myCommit && bothConfirmed && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-3 text-xs text-amber-200">
+              Escolha <strong>1 baralho do adversário</strong> abaixo para banir em segredo. Os dois bans serão revelados ao mesmo tempo!
+            </div>
           )}
-          {confirmedRounds.length > 0 && (
-            <div className="space-y-1.5 text-xs">
-              {confirmedRounds.map((r: any) => (
-                <div key={r.id} className="rounded-lg bg-obsidian-950 px-3 py-2 flex items-center justify-between gap-2">
-                  <span>P{r.round_number} — <strong className="text-loki-400">Venceu {nameOf(r.winner_slot)}</strong> • {r.cubes || 1} {((r.cubes || 1) === 1) ? 'cubo' : 'cubos'}</span>
-                  {r.proof_signed_url && (
-                    <button onClick={() => setZoom({ url: r.proof_signed_url, label: `Print P${r.round_number}` })} className="text-loki-300 underline shrink-0">Print</button>
-                  )}
+
+          {isAdmin ? (
+            <div className="grid gap-5 lg:grid-cols-2">
+              {[{ label: match.player_a_name, list: decksA, banned: bannedOnA }, { label: match.player_b_name, list: decksB, banned: bannedOnB }].map((side) => (
+                <div key={side.label}>
+                  <h4 className="mb-2 text-xs font-bold uppercase text-loki-400">Decks de {side.label}</h4>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {side.list.map((d) => (
+                      <div key={d.id} className={`relative rounded-xl border p-1.5 ${side.banned === d.deck_number ? 'border-red-500 bg-red-950/40' : 'border-obsidian-600 bg-obsidian-950'}`}>
+                        {d.signed_url ? (
+                          <img src={d.signed_url} alt={`Deck ${d.deck_number}`} className="h-28 w-full rounded-lg object-cover" />
+                        ) : (
+                          <div className="flex h-28 items-center justify-center text-[10px] text-zinc-500">Sem imagem</div>
+                        )}
+                        <div className="mt-1 text-center text-[10px] font-bold text-zinc-300">
+                          Deck {d.deck_number} {side.banned === d.deck_number && <span className="text-red-400">(BANIDO)</span>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ))}
             </div>
+          ) : (
+            <div>
+              <h4 className="mb-2 text-xs font-bold uppercase text-zinc-300">Decks do Adversário</h4>
+              <div className="grid gap-3 sm:grid-cols-3">
+                {oppDecks.map((d) => {
+                  const isBanned = (mySlot === 'A' ? bannedOnB : bannedOnA) === d.deck_number;
+                  return (
+                    <div key={d.id} className={`rounded-xl border p-2 ${isBanned ? 'border-red-500 bg-red-950/40' : 'border-obsidian-600 bg-obsidian-950'}`}>
+                      {d.signed_url && <img src={d.signed_url} alt={`Deck ${d.deck_number}`} className="h-36 w-full rounded-lg object-cover" />}
+                      <div className="mt-2 flex items-center justify-between">
+                        <span className="text-xs font-bold text-white">Deck {d.deck_number}</span>
+                        {isBanned && <span className="text-[10px] font-bold text-red-400">BANIDO</span>}
+                      </div>
+                      {banEnabled && !myCommit && bothConfirmed && (
+                        <button
+                          onClick={() => handleBan(d.deck_number)}
+                          disabled={busy}
+                          className="mt-2 flex w-full items-center justify-center gap-1 rounded-lg bg-red-600 py-1.5 text-xs font-bold text-white hover:bg-red-500"
+                        >
+                          <Ban className="h-3.5 w-3.5" /> Banir este
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {banEnabled && myCommit && reveals.length < 2 && (
+                <p className="mt-3 text-xs text-amber-300">Seu banimento está travado! Aguardando o adversário banir.</p>
+              )}
+              {reveals.length === 2 && (
+                <div className="mt-3 rounded-xl border border-loki-500/30 bg-obsidian-950 p-3 text-xs text-zinc-300">
+                  Banimentos revelados! Você pode escolher livremente qualquer um dos seus baralhos não banidos a cada jogo.
+                </div>
+              )}
+            </div>
           )}
+        </section>
+      )}
+
+      {/* REGISTRO DE JOGOS (MD1/MD3, CUBOS 1-10, CONFIRMAÇÃO DUPLA) */}
+      {readyToPlay && !isFinished && !isAdmin && (
+        <section className="rune-card rounded-2xl p-5">
+          <h3 className="font-display text-base font-bold text-white">
+            Registrar Jogo {match.current_round_number || 1}
+          </h3>
+
+          {pendingRound ? (
+            <div className="mt-3 rounded-xl border border-rune-gold/40 bg-obsidian-950 p-4 text-xs">
+              <p className="font-bold text-white">
+                Resultado pendente:{' '}
+                <span className="text-loki-400">
+                  {pendingRound.winner_slot === 'A' ? match.player_a_name : match.player_b_name}
+                </span>{' '}
+                venceu com <span className="text-rune-gold">{pendingRound.cubes} cubo(s)</span>.
+              </p>
+              {pendingRound.proof_signed_url && (
+                <a href={pendingRound.proof_signed_url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-loki-400 underline">
+                  Ver print do resultado
+                </a>
+              )}
+              <div className="mt-3 flex flex-wrap gap-2">
+                {pendingRound.recorded_by_slot !== mySlot && (
+                  <button onClick={handleConfirmRound} disabled={busy} className="inline-flex items-center gap-1 rounded-xl bg-loki-500 px-4 py-2 font-bold text-obsidian-950 hover:bg-loki-400">
+                    <Check className="h-4 w-4" /> Confirmar resultado
+                  </button>
+                )}
+                <button onClick={handleCancelRound} disabled={busy} className="inline-flex items-center gap-1 rounded-xl bg-red-950/60 px-4 py-2 font-bold text-red-200 hover:bg-red-900/60">
+                  <X className="h-4 w-4" /> Cancelar / Corrigir
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleSubmitRound} className="mt-3 space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWinnerSlot('A')}
+                  className={`rounded-xl border py-2.5 text-xs font-bold ${
+                    winnerSlot === 'A' ? 'border-loki-500 bg-loki-500/20 text-white' : 'border-obsidian-600 bg-obsidian-950 text-zinc-400'
+                  }`}
+                >
+                  {match.player_a_name} venceu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWinnerSlot('B')}
+                  className={`rounded-xl border py-2.5 text-xs font-bold ${
+                    winnerSlot === 'B' ? 'border-loki-500 bg-loki-500/20 text-white' : 'border-obsidian-600 bg-obsidian-950 text-zinc-400'
+                  }`}
+                >
+                  {match.player_b_name} venceu
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-300">Cubos (1 a 10)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={cubes}
+                    onChange={(e) => setCubes(Number(e.target.value))}
+                    className="w-full rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-300">Print opcional</label>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => setProofFile(e.target.files?.[0] || null)}
+                    className="w-full text-[11px] text-zinc-400"
+                  />
+                </div>
+              </div>
+
+              <button type="submit" disabled={busy} className="w-full rounded-xl bg-loki-500 py-2.5 text-sm font-bold text-obsidian-950 hover:bg-loki-400 disabled:opacity-50">
+                Enviar resultado para confirmação
+              </button>
+            </form>
+          )}
+        </section>
+      )}
+
+      {/* HISTÓRICO DE JOGOS DA SÉRIE */}
+      {rounds.filter((r) => r.status === 'confirmed').length > 0 && (
+        <section className="rune-card rounded-2xl p-5">
+          <h3 className="text-xs font-bold uppercase text-zinc-400">Jogos Confirmados</h3>
+          <div className="mt-2 space-y-2">
+            {rounds.filter((r) => r.status === 'confirmed').map((r) => (
+              <div key={r.id} className="flex items-center justify-between rounded-xl bg-obsidian-950 px-3 py-2 text-xs">
+                <span>
+                  Jogo {r.round_number}: <strong className="text-loki-400">{r.winner_slot === 'A' ? match.player_a_name : match.player_b_name}</strong> ({r.cubes} cubos)
+                </span>
+                {r.proof_signed_url && (
+                  <a href={r.proof_signed_url} target="_blank" rel="noreferrer" className="text-loki-400 underline">
+                    Print
+                  </a>
+                )}
+              </div>
+            ))}
+          </div>
         </section>
       )}
 
       {/* CHAT PRIVADO DA SALA */}
-      <section className="rune-card rounded-2xl p-4 space-y-3">
-        <h3 className="font-display text-base font-bold text-white flex items-center gap-2">
-          <MessageSquare className="w-4 h-4 text-loki-400" /> Chat Privado da Sala
+      <section className="rune-card rounded-2xl p-5">
+        <h3 className="flex items-center gap-2 font-display text-sm font-bold text-white">
+          <MessageSquare className="h-4 w-4 text-loki-400" /> Chat Privado da Sala
         </h3>
-        <div className="max-h-60 overflow-y-auto space-y-2 rounded-xl bg-obsidian-950/70 border border-obsidian-800 p-3">
-          {(!messages || messages.length === 0) ? (
-            <p className="text-xs text-zinc-500 text-center py-4">Nenhuma mensagem ainda. Use aqui para combinar o código da sala no Snap!</p>
+        <div className="mt-3 max-h-64 space-y-2 overflow-y-auto rounded-xl bg-obsidian-950 p-3">
+          {messages.length === 0 ? (
+            <p className="text-center text-xs text-zinc-500">Nenhuma mensagem ainda. Combine o horário aqui!</p>
           ) : (
-            messages.map((m: any) => {
-              const isMine = m.sender_slot === mySlot;
-              const isAdmin = m.sender_slot === 'ADMIN';
-              return (
-                <div key={m.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
-                  <span className="text-[10px] text-zinc-400 mb-0.5">{isAdmin ? `🛡️ ${m.sender_name}` : m.sender_name}</span>
-                  <div className={`max-w-[85%] rounded-xl px-3 py-2 text-xs break-words ${isAdmin ? 'bg-amber-950/60 border border-amber-500/40 text-amber-100' : isMine ? 'bg-loki-600 text-obsidian-950 font-medium' : 'bg-obsidian-800 text-zinc-100'}`}>
-                    {m.body}
-                  </div>
-                </div>
-              );
-            })
+            messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`rounded-xl px-3 py-2 text-xs ${
+                  msg.sender_slot === 'ADMIN'
+                    ? 'border border-rune-gold/30 bg-rune-gold/10 text-amber-100'
+                    : msg.sender_slot === mySlot
+                      ? 'ml-6 bg-loki-500/20 text-white'
+                      : 'mr-6 bg-obsidian-800 text-zinc-200'
+                }`}
+              >
+                <div className="text-[10px] font-bold text-zinc-400">{msg.sender_name}</div>
+                <div className="mt-0.5 break-words">{msg.body}</div>
+              </div>
+            ))
           )}
         </div>
-        <form onSubmit={sendMessage} className="flex gap-2">
+        <form onSubmit={handleSendChat} className="mt-2.5 flex gap-2">
           <input
+            type="text"
+            maxLength={500}
             value={chatText}
-            onChange={(e) => setChatText(e.target.value.slice(0, 500))}
-            placeholder="Escrever mensagem..."
-            className="flex-1 rounded-xl bg-obsidian-950 border border-obsidian-600 px-3.5 py-2.5 text-xs text-white"
+            onChange={(e) => setChatText(e.target.value)}
+            placeholder="Escreva uma mensagem..."
+            className="flex-1 rounded-xl border border-obsidian-600 bg-obsidian-950 px-3 py-2 text-xs text-white outline-none focus:border-loki-500"
           />
-          <button disabled={busy === 'chat' || !chatText.trim()} className="px-4 py-2.5 rounded-xl bg-loki-600 disabled:opacity-40 text-obsidian-950 font-bold text-xs inline-flex items-center gap-1">
-            <Send className="w-3.5 h-3.5" />
+          <button
+            type="submit"
+            disabled={busy || !chatText.trim()}
+            className="inline-flex items-center gap-1 rounded-xl bg-loki-500 px-4 py-2 text-xs font-bold text-obsidian-950 hover:bg-loki-400 disabled:opacity-50"
+          >
+            <Send className="h-3.5 w-3.5" />
           </button>
         </form>
       </section>
-
-      {roundPick && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-          <div className="rune-card rounded-2xl max-w-sm w-full p-5 space-y-4">
-            <h4 className="font-display text-lg font-bold text-white">Quantos cubos?</h4>
-            <p className="text-xs text-zinc-300">
-              <strong className="text-loki-400">{nameOf(roundPick)}</strong> venceu a P{match.current_round_number}. Escolha de <strong>1 a 10 cubos</strong>:
-            </p>
-            <div className="grid grid-cols-5 gap-2">
-              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => (
-                <button
-                  key={num}
-                  type="button"
-                  onClick={() => setCubes(num)}
-                  className={`py-3 rounded-xl font-bold text-sm border transition ${cubes === num ? 'bg-loki-500 text-obsidian-950 border-loki-400' : 'bg-obsidian-950 text-zinc-200 border-obsidian-700'}`}
-                >
-                  {num}
-                </button>
-              ))}
-            </div>
-            <label className="block w-full text-center py-2.5 rounded-xl bg-obsidian-950 border border-dashed border-obsidian-600 text-xs text-zinc-300 cursor-pointer">
-              <span className="inline-flex items-center gap-1.5">
-                <Camera className="w-4 h-4 text-loki-400" />
-                {proofFile ? `Print selecionado: ${proofFile.name}` : 'Anexar print do resultado (opcional)'}
-              </span>
-              <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) setProofFile(f); e.target.value = ''; }} />
-            </label>
-            <div className="flex gap-2">
-              <button onClick={() => { setRoundPick(null); setProofFile(null); }} className="flex-1 py-2.5 rounded-xl border border-obsidian-600 text-xs">Voltar</button>
-              <button disabled={Boolean(busy)} onClick={submitRound} className="flex-1 py-2.5 rounded-xl bg-loki-600 text-obsidian-950 font-bold text-xs">
-                {busy === 'round' ? 'Enviando...' : `Enviar (${cubes} ${cubes === 1 ? 'cubo' : 'cubos'})`}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {banChoice && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-          <div className="rune-card rounded-2xl max-w-sm w-full p-5 space-y-4">
-            <h4 className="font-display text-lg font-bold text-white">Confirmar banimento?</h4>
-            <p className="text-xs text-zinc-300">Você vai banir secretamente o <strong className="text-red-400">DECK {banChoice}</strong> de {oppName}. Essa escolha não pode ser alterada.</p>
-            <div className="flex gap-2">
-              <button onClick={() => setBanChoice(null)} className="flex-1 py-2.5 rounded-xl border border-obsidian-600 text-xs">Voltar</button>
-              <button onClick={submitBan} className="flex-1 py-2.5 rounded-xl bg-red-600 text-white font-bold text-xs">Confirmar e Travar</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {zoom && (
-        <div className="fixed inset-0 z-50 bg-black/90 flex flex-col items-center justify-center p-4" onClick={() => setZoom(null)}>
-          <div className="w-full max-w-3xl flex justify-between mb-2">
-            <span className="text-sm font-semibold text-white">{zoom.label}</span>
-            <button className="p-2 rounded-lg bg-zinc-800"><X className="w-4 h-4" /></button>
-          </div>
-          <img src={zoom.url} alt={zoom.label} className="max-h-[82vh] max-w-full rounded-xl object-contain" onClick={(e) => e.stopPropagation()} />
-        </div>
-      )}
     </div>
   );
-};
+}
